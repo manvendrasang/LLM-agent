@@ -10,9 +10,37 @@ from pathlib import Path
 from typing import Any
 
 from agent.db import open_connection, transaction, utc_now
+from agent.migrations import migrate
 
 
 STATUSES = {"queued", "running", "completed", "failed"}
+
+SCHEMA_VERSION = 1
+
+
+def _create_tasks(db: sqlite3.Connection) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tasks (
+            task_id TEXT PRIMARY KEY,
+            description TEXT NOT NULL,
+            status TEXT NOT NULL
+                CHECK (status IN (
+                    'queued', 'running', 'completed', 'failed'
+                )),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            checkpoint_json TEXT NOT NULL DEFAULT '{}',
+            result TEXT,
+            error TEXT
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_tasks_status
+        ON tasks(status)
+    """)
+
+
+MIGRATIONS = (_create_tasks,)
 
 
 @dataclass(frozen=True)
@@ -49,25 +77,9 @@ class TaskStore:
 
     def _initialize(self) -> None:
         with self._connection() as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS tasks (
-                    task_id TEXT PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    status TEXT NOT NULL
-                        CHECK (status IN (
-                            'queued', 'running', 'completed', 'failed'
-                        )),
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    checkpoint_json TEXT NOT NULL DEFAULT '{}',
-                    result TEXT,
-                    error TEXT
-                )
-            """)
-            db.execute("""
-                CREATE INDEX IF NOT EXISTS idx_tasks_status
-                ON tasks(status)
-            """)
+            migrate(
+                db, name="tasks", steps=MIGRATIONS, version=SCHEMA_VERSION
+            )
 
     @staticmethod
     def _record(row: sqlite3.Row) -> TaskRecord:

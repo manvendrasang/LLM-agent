@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent.evals import (
     EvalCase,
+    _parse_case,
     evaluate,
     format_comparison,
     format_summary,
@@ -53,11 +54,11 @@ class ScriptedClient:
     def _take(self):
         return self.replies.pop(0) if self.replies else ""
 
-    def chat_stream(self, messages, *, temperature=0.0, max_tokens=256):
+    def chat_stream(self, messages, *, temperature=0.0, max_tokens=256, seed=None):
         self.calls.append(list(messages))
         return FakeStream(self._take(), token_logprobs=self.token_logprobs)
 
-    def chat(self, messages, *, temperature=0.0, max_tokens=256, logprobs=False):
+    def chat(self, messages, *, temperature=0.0, max_tokens=256, logprobs=False, seed=None):
         self.calls.append(list(messages))
         self.buffered_calls += 1
         return LLMResponse(
@@ -72,10 +73,10 @@ class ScriptedClient:
 
 
 class BrokenClient:
-    def chat_stream(self, messages, *, temperature=0.0, max_tokens=256):
+    def chat_stream(self, messages, *, temperature=0.0, max_tokens=256, seed=None):
         raise LLMConnectionError("Could not connect to the inference server")
 
-    def chat(self, messages, *, temperature=0.0, max_tokens=256):
+    def chat(self, messages, *, temperature=0.0, max_tokens=256, seed=None):
         raise LLMConnectionError("Could not connect to the inference server")
 
 
@@ -115,6 +116,21 @@ class EvalCaseFileTests(unittest.TestCase):
     def test_accepts_a_bare_list(self):
         path = self.write_cases([{"id": "one", "prompt": "p"}])
         self.assertEqual(len(load_cases(path)), 1)
+
+    def test_group_defaults_to_general_and_is_validated(self):
+        path = self.write_cases([
+            {"id": "plain", "prompt": "p"},
+            {"id": "named", "prompt": "p", "group": "prose"},
+        ])
+        self.assertEqual(
+            [case.group for case in load_cases(path)], ["general", "prose"]
+        )
+
+        bad = self.write_cases([
+            {"id": "one", "prompt": "p", "group": "prose-ish"}
+        ])
+        with self.assertRaises(ValueError):
+            load_cases(bad)
 
     def test_rejects_unknown_fields(self):
         path = self.write_cases([
@@ -246,6 +262,55 @@ class EvalRunTests(unittest.TestCase):
         self.assertEqual(failed.case.id, "fails")
         self.assertTrue(failed.failures)
 
+    def test_summary_reports_each_group_separately(self):
+        cases = [
+            EvalCase(
+                id="ident-pass", prompt="q1", group="identifier",
+                expect_contains=("yes",),
+            ),
+            EvalCase(
+                id="ident-fail", prompt="q2", group="identifier",
+                expect_contains=("missing",),
+            ),
+            EvalCase(id="prose-pass", prompt="q3", group="prose"),
+            EvalCase(id="plain", prompt="q4"),
+        ]
+        client = ScriptedClient(["yes", "nope", "anything", "anything"])
+
+        text = format_summary(
+            run_evals(cases, self.store, client, max_tokens=64)
+        )
+
+        self.assertIn("group general: 1/1", text)
+        self.assertIn("group identifier: 1/2", text)
+        self.assertIn("group prose: 1/1", text)
+
+    def test_a_multi_turn_case_keeps_one_session(self):
+        case = EvalCase(
+            id="multi", turns=("my name is Ada", "what is my name?"),
+            expect_contains=("ada",),
+        )
+        client = ScriptedClient(["noted", "Ada"])
+
+        result = run_case(self.store, client, case, max_tokens=64)
+
+        self.assertTrue(result.passed)
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("noted", [m["content"] for m in client.calls[1]])
+        self.assertEqual(result.reply, "noted\nAda")
+
+    def test_turns_and_prompt_together_are_rejected(self):
+        with self.assertRaises(ValueError):
+            _parse_case(
+                {"id": "both", "prompt": "a", "turns": ["a", "b"]}, set()
+            )
+
+    def test_turns_must_be_non_empty_strings(self):
+        for turns in ([], [""], "one"):
+            with self.subTest(turns=turns):
+                with self.assertRaises(ValueError):
+                    _parse_case({"id": "x", "turns": turns}, set())
+
     def test_each_case_runs_in_a_fresh_session(self):
         cases = [
             EvalCase(id="first", prompt="first question"),
@@ -288,7 +353,7 @@ class EvalRunTests(unittest.TestCase):
 
     def test_an_unexpected_crash_is_contained(self):
         class BoomThenOk(ScriptedClient):
-            def chat_stream(self, messages, *, temperature=0.0, max_tokens=256):
+            def chat_stream(self, messages, *, temperature=0.0, max_tokens=256, seed=None):
                 if not self.calls:
                     self.calls.append(list(messages))
                     raise RuntimeError("boom")
@@ -354,6 +419,24 @@ class EvalRunTests(unittest.TestCase):
         self.assertIn("refusal rate 0%", text)
         self.assertIn("p50", text)
         self.assertIn("p95", text)
+
+    def test_format_summary_keeps_the_reply_of_a_failed_case(self):
+        cases = [
+            EvalCase(id="miss", prompt="q", expect_contains=("delete_message",)),
+            EvalCase(id="ok", prompt="q", expect_contains=("yes",)),
+        ]
+        summary = run_evals(
+            cases,
+            self.store,
+            ScriptedClient(["it rolls back the turn", "yes"]),
+            max_tokens=64,
+        )
+
+        text = format_summary(summary)
+
+        self.assertIn("FAIL  miss", text)
+        self.assertIn("reply: it rolls back the turn", text)
+        self.assertEqual(text.count("reply:"), 1)
 
 
 class RepoGroundedCaseTests(unittest.TestCase):

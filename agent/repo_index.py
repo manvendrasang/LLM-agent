@@ -45,9 +45,11 @@ DEFAULT_MIN_SCORE = 0.0
 # control we tried without dropping a right answer.
 DEFAULT_MIN_COVERAGE = 2
 DEFAULT_MAX_CHARS = 4000
-# One default for the library, both CLIs and ChatSession: three excerpts is
-# what fits a 3K-character budget without crowding out the conversation.
-DEFAULT_RETRIEVAL_LIMIT = 3
+# One default for the library, both CLIs and ChatSession. Six, not three:
+# measured on the 31-case suite the reply that needs the definition failed 2 of
+# 29 runs at three and 0 of 18 at six, for ~490 extra characters of context per
+# question. A wrong answer is the expensive outcome, so reliability wins.
+DEFAULT_RETRIEVAL_LIMIT = 6
 MAX_TERMS = 12
 # Symbol chunks (a def/class and its body) are what code questions usually want,
 # so they outrank prose that merely talks about the same words.
@@ -59,12 +61,21 @@ MAX_SYMBOL_LINES = 24
 # answering itself out of the symbol table; rank those above every bm25 hit.
 SYMBOL_EXACT_SCORE = 1000.0
 SYMBOL_PREFIX_SCORE = 500.0
-# Code words in a docstring or the comment above a definition: "which method
-# removes a message" should reach ``delete_message``. Ranked below a real
-# identifier match, above bm25.
-SYMBOL_PROSE_SCORE = 200.0
-# One shared word is a coincidence; two is what the doc-matching gate needs.
+# A symbol whose name, docstring or body answers a prose question ("which
+# method removes a message") is stronger evidence than shared words, so it is
+# ranked above bm25 — but below an identifier the question actually wrote.
+SYMBOL_PROSE_SCORE = 300.0
+# One shared word is a coincidence; two is what the doc gate needs.
 PROSE_MIN_OVERLAP = 2
+# Questions say which kind of symbol they want. That decides which rows a
+# prose lookup ranks above the rest and separates is_refusal (function) from
+# the expect_refusal constant.
+KIND_WORDS = {
+    "method": "function",
+    "function": "function",
+    "helper": "function",
+    "constant": "constant",
+}
 # Shorter prefixes match half the module and would bury the FTS results.
 MIN_LOOKUP_TERM = 4
 
@@ -134,7 +145,8 @@ REQUIRED_COLUMNS = frozenset(
 # Tables every index needs; ``symbols`` is the name -> file:line lookup.
 REQUIRED_TABLES = frozenset({"chunks", "symbols"})
 # Columns ``symbols`` must have. ``doc`` holds the docstring and the comment
-# block above a definition; without it the prose lookup cannot work.
+# block above a definition; without it a prose question cannot reach a symbol
+# whose name it never writes.
 REQUIRED_SYMBOL_COLUMNS = frozenset(
     {"name", "name_lower", "path", "start_line", "end_line", "kind", "text", "doc"}
 )
@@ -196,18 +208,6 @@ def idf_weight(total: int, found: int) -> float:
     return math.log((total + 1) / (max(found, 1) + 1)) + 1.0
 
 
-def term_matches(term: str, words: set[str]) -> bool:
-    """Prefix-tolerant word match, so "removes" finds "remove"/"removed".
-
-    Docstrings are prose, not query terms: exact matching alone misses every
-    inflected form the question is likely to use.
-    """
-    if term in words:
-        return True
-    stem = term[: max(5, len(term) - 1)]
-    return any(word.startswith(stem) for word in words)
-
-
 def identifier_terms(query: str) -> list[str]:
     """Query words shaped like identifiers: snake_case, ALLCAPS or camelCase.
 
@@ -233,6 +233,100 @@ def identifier_terms(query: str) -> list[str]:
         seen.add(lowered)
         terms.append(lowered)
     return terms
+
+
+# Questions describe an operation in prose; code names it with a verb that is
+# often a different one. "which method writes a message row" needs
+# append_message, and "how many tokens may be spent" needs _budget, but neither
+# question contains the word in the name. These groups are deliberately small:
+# every addition widens a lookup that is only allowed to fill a spare slot, and
+# a group that matches half the symbol table buys nothing.
+CONCEPT_GROUPS = (
+    frozenset(
+        {
+            "write", "writes", "writing", "append", "appends", "insert",
+            "inserts", "add", "adds", "create", "creates", "store", "stores",
+            "save", "saves", "persist", "persists",
+        }
+    ),
+    frozenset(
+        {
+            "remove", "removes", "removing", "delete", "deletes", "deleting",
+            "drop", "drops", "purge", "purges",
+        }
+    ),
+    frozenset(
+        {
+            "budget", "budgets", "limit", "limits", "cap", "caps", "quota",
+            "allowance", "spend", "spent", "spends",
+        }
+    ),
+    frozenset(
+        {
+            "refuse", "refuses", "refused", "refusal", "refusals", "reject",
+            "rejects", "decline", "declines", "deny", "denies",
+        }
+    ),
+    frozenset(
+        {
+            "read", "reads", "load", "loads", "fetch", "fetches", "lookup",
+            "lookups", "get", "gets",
+        }
+    ),
+    frozenset(
+        {
+            "decide", "decides", "determine", "determines", "choose",
+            "chooses", "select", "selects", "compute", "computes",
+            "calculate", "calculates", "control", "controls", "govern",
+            "governs",
+        }
+    ),
+    frozenset(
+        {"confidence", "confident", "certainty", "probability", "logprob", "logprobs"}
+    ),
+    frozenset({"window", "windows", "span", "spans", "horizon", "lookahead"}),
+)
+
+CONCEPT_WORDS: dict[str, frozenset[str]] = {
+    word: group for group in CONCEPT_GROUPS for word in group
+}
+
+
+def term_variants(term: str) -> tuple[str, ...]:
+    """The term plus the code words that express the same operation."""
+    group = CONCEPT_WORDS.get(term)
+    if not group:
+        return (term,)
+    return (term,) + tuple(sorted(group - {term})[:6])
+
+
+CAMEL_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+def name_words(name: str) -> set[str]:
+    """Words inside an identifier: ``_budget`` → {budget}, ChatSession → {chat, session}."""
+    words: set[str] = set()
+    for part in name.lstrip("_").replace("_", " ").split():
+        words.update(word.lower() for word in CAMEL_WORD.findall(part))
+    return {word for word in words if len(word) > 1}
+
+
+def asked_kinds(query: str) -> set[str]:
+    """Symbol kinds a question asks for, e.g. {"function"} for "which method"."""
+    words = {word.lower() for word in TOKEN_RE.findall(query)}
+    return {kind for word, kind in KIND_WORDS.items() if word in words}
+
+
+def term_matches(term: str, words: set[str]) -> bool:
+    """Prefix-tolerant word match, so "removes" finds "remove"/"removed".
+
+    Docstrings are prose, not query terms: exact matching alone misses every
+    inflected form the question is likely to use.
+    """
+    if term in words:
+        return True
+    stem = term[: max(5, len(term) - 1)]
+    return any(word.startswith(stem) for word in words)
 
 
 def sanitise_fences(text: str) -> str:
@@ -423,8 +517,8 @@ class RepoIndex:
         class-level assignments (``CONFIDENCE_WINDOW = 16``) and plain attribute
         assignments (``self._budget = …``) cover the constants and helpers that
         are not ``def``s. ``doc`` is the docstring plus the contiguous comment
-        block above the definition, which is the only bridge between a prose
-        question and an identifier.
+        block above the definition, which is the only text that connects a
+        question's words to a name it never writes.
         """
         tree = tree if tree is not None else self._parse_python(text)
         if tree is None:
@@ -463,24 +557,57 @@ class RepoIndex:
                     parts.append(docstring)
             return "\n".join(parts)
 
+        # Assignments are only symbols at module or class level. Walking every
+        # node used to index function locals too, so `opening = ""` inside a
+        # function became a "constant" and a question about
+        # ``CONFIDENCE_WINDOW`` was answered with that local. Scope is what
+        # separates the two.
+        parents = {
+            child: parent
+            for parent in ast.walk(tree)
+            for child in ast.iter_child_nodes(parent)
+        }
+
+        def assignment_names(
+            node: ast.AST,
+        ) -> list[tuple[str, str]]:
+            parent = parents.get(node)
+            names: list[tuple[str, str]] = []
+            if isinstance(node, ast.Assign):
+                targets = list(node.targets)
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            else:
+                return names
+
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    name = target.id
+                    if isinstance(parent, ast.Module):
+                        # ALL_CAPS at module level is the convention; anything
+                        # else is a module variable, not a constant.
+                        kind = "constant" if name.isupper() else "variable"
+                    elif isinstance(parent, ast.ClassDef):
+                        kind = "attribute"
+                    else:
+                        # A local is the enclosing function's business; its
+                        # symbol chunk already contains it.
+                        continue
+                    names.append((name, kind))
+                elif isinstance(target, ast.Attribute) and isinstance(
+                    parent, ast.ClassDef
+                ):
+                    names.append((target.attr, "attribute"))
+            return names
+
         for node in ast.walk(tree):
             names: list[tuple[str, str]] = []
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 names.append((node.name, "function"))
             elif isinstance(node, ast.ClassDef):
                 names.append((node.name, "class"))
-            elif isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        names.append((target.id, "constant"))
-                    elif isinstance(target, ast.Attribute):
-                        names.append((target.attr, "attribute"))
-            elif isinstance(node, ast.AnnAssign):
-                target = node.target
-                if isinstance(target, ast.Name):
-                    names.append((target.id, "constant"))
-                elif isinstance(target, ast.Attribute):
-                    names.append((target.attr, "attribute"))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                names.extend(assignment_names(node))
             if not names:
                 continue
             start, end, body = snippet(node)
@@ -522,7 +649,7 @@ class RepoIndex:
             connection.execute("DROP TABLE IF EXISTS index_meta")
             connection.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT)")
             rows: list[tuple[str, int, int, str, str]] = []
-            symbols: list[tuple[str, str, str, int, int, str, str]] = []
+            symbols: list[tuple[str, str, str, int, int, str, str, str]] = []
             for file_chunks, file_symbols in self._iter_rows():
                 rows.extend(file_chunks)
                 symbols.extend(
@@ -689,14 +816,18 @@ class RepoIndex:
         connection: sqlite3.Connection,
         query: str,
         limit: int,
-    ) -> tuple[list[Chunk], Chunk | None]:
-        """Identifier hits (exact, then prefix) and at most one prose hit.
+    ) -> tuple[list[Chunk], list[tuple[str, int, int]]]:
+        """Identifier hits, exact ones first, plus the class rows among them.
 
         Leading underscores are ignored for matching so that ``_budget`` is
-        reachable from "budget", but the stored name keeps them.
+        reachable from "budget", but the stored name keeps them. The class rows
+        come back separately because "which SessionStore method …" asks about
+        a member: the class chunk only echoes the name the question already
+        wrote, and it would occupy one of three slots doing it.
         """
         terms = identifier_terms(query)
         hits: list[Chunk] = []
+        class_rows: list[tuple[str, int, int]] = []
         seen: set[tuple[str, int]] = set()
 
         def take(score: float, row: tuple[str, int, int, str, str]) -> None:
@@ -706,6 +837,8 @@ class RepoIndex:
                 return
             seen.add(key)
             hits.append(Chunk(path, start, end, text, score, "symbol"))
+            if kind == "class":
+                class_rows.append((path, start, end))
 
         columns = "path, start_line, end_line, kind, text FROM symbols "
         for term in terms:
@@ -729,65 +862,171 @@ class RepoIndex:
                 ).fetchall():
                     take(SYMBOL_PREFIX_SCORE, row)
 
-        return hits, self._prose_hit(connection, query)
+        return hits, class_rows
 
-    def _prose_hit(
-        self, connection: sqlite3.Connection, query: str
-    ) -> Chunk | None:
-        """The best docstring/comment match, or None.
+    def _prose_lookup(
+        self,
+        connection: sqlite3.Connection,
+        query: str,
+        limit: int,
+        anchored: Sequence[tuple[str, int, int]] = (),
+    ) -> list[Chunk]:
+        """Symbols whose name, docstring or body answers a prose question.
 
-        Docstrings are the only text that relates "removes a message" to
-        ``delete_message``, but shared English words are cheap, so a hit needs
-        two matches and one of them has to be distinctive across the symbol
-        docs. One hit only: a page of shared words must not crowd the excerpts.
+        ``anchored`` is the ``(path, start, end)`` of a class the question
+        named: then only that class's members are compared, because "which
+        ChatSession method …" is a question about a member, not the class.
+
+        A name hit counts on its own (``refusal`` → ``is_refusal``); a doc hit
+        needs two matched words, one of them rare across all docs, so shared
+        English does not promote a whole module. Kind words in the question
+        ("constant", "method") are worth extra, which is what separates
+        ``is_refusal`` from ``expect_refusal``.
         """
-        prose_terms = [
+        terms = [
             term for term in query_terms(query)
             if len(term) >= MIN_LOOKUP_TERM and "_" not in term
         ]
-        if not prose_terms:
-            return None
+        if not terms:
+            return []
+        kinds = asked_kinds(query)
 
-        docs = [
-            row
-            for row in connection.execute(
-                "SELECT path, start_line, end_line, kind, text, doc "
-                "FROM symbols WHERE doc != ''"
+        rows = connection.execute(
+            "SELECT name, path, start_line, end_line, kind, text, doc "
+            "FROM symbols"
+        ).fetchall()
+        # Rarity is measured over the whole symbol table, never inside the
+        # anchored class: in a ten-member class every word looks unique, which
+        # promoted a comment about transactions over ``_connect`` itself.
+        entries = [
+            (
+                row,
+                name_words(row[0]),
+                set(TOKEN_RE.findall(row[5].lower())),
+                set(TOKEN_RE.findall(row[6].lower())),
             )
+            for row in rows
         ]
-        if not docs:
-            return None
-        words = [set(TOKEN_RE.findall(row[5].lower())) for row in docs]
         frequency = {
-            term: sum(1 for wordset in words if term_matches(term, wordset))
-            for term in prose_terms
+            term: sum(1 for _row, _n, _b, words in entries if term_matches(term, words))
+            for term in terms
         }
-        distinctive = max(2, len(docs) // 20)
+        # A word in the name is the strongest evidence there is, but only if
+        # the word is not in every second name: "model" is in dozens of
+        # methods, "refusal" in two.
+        # Concept variants only ever widen the name and body match. The doc
+        # gate stays on the words the question actually used: widening it let
+        # unrelated prose promote whole modules, which is the failure the gate
+        # exists to prevent.
+        variants = {term: term_variants(term) for term in terms}
+        name_frequency = {
+            term: sum(
+                1
+                for _row, words, _b, _d in entries
+                if any(term_matches(variant, words) for variant in variants[term])
+            )
+            for term in terms
+        }
+        distinctive = max(2, len(entries) // 20)
 
-        # Rarity weighting, not a raw overlap count: a doc that merely mentions
-        # "message", "turn" and "name" is worth less than one whose words are
-        # specific to the question. That is what keeps a long module docstring
-        # from beating the comment on the constant being asked about.
-        best: tuple[float, int, tuple[str, int, int, str, str]] | None = None
-        for row, wordset in zip(docs, words):
-            matched = [term for term in prose_terms if term_matches(term, wordset)]
-            if len(matched) < PROSE_MIN_OVERLAP:
+        if anchored:
+            # A class chunk is truncated to MAX_SYMBOL_LINES, so its stored end
+            # is not where the class ends. A member is any symbol in the same
+            # file between the class start and the next class start.
+            spans: list[tuple[str, int, int]] = []
+            for path, start, end in anchored:
+                following = connection.execute(
+                    "SELECT MIN(start_line) FROM symbols "
+                    "WHERE path = ? AND kind = 'class' AND start_line > ?",
+                    (path, start),
+                ).fetchone()[0]
+                # No following class means the class may run to the end of
+                # the file; the truncated chunk end is not a boundary.
+                spans.append((path, start, following or 10**9))
+            entries = [
+                entry
+                for entry in entries
+                if any(
+                    entry[0][1] == path and start < entry[0][2] < stop
+                    for path, start, stop in spans
+                )
+            ]
+        if not entries:
+            return []
+
+        scored: list[tuple[float, int, int, tuple]] = []
+        for row, name_set, body_words, doc_words in entries:
+            name_hits = [
+                term
+                for term in terms
+                if any(term_matches(v, name_set) for v in variants[term])
+            ]
+            doc_hits = [term for term in terms if term_matches(term, doc_words)]
+            body_hits = [
+                term
+                for term in terms
+                if any(v in body_words for v in variants[term])
+            ]
+            # One shared word is a coincidence; that is the rule the doc gate
+            # has always used.
+            if not name_hits and len(doc_hits) < PROSE_MIN_OVERLAP:
                 continue
-            if not any(frequency[term] <= distinctive for term in matched):
-                continue
-            rarity = sum(1.0 / frequency[term] for term in matched)
-            if (
-                best is None
-                or rarity > best[0] + 1e-9
-                or (abs(rarity - best[0]) <= 1e-9 and len(row[4]) < len(best[2][4]))
+            # The rarity rule is for doc-only evidence. A name hit is already
+            # strong, and applying the rule to it hid CONFIDENCE_WINDOW: every
+            # word in its comment is common, while the name matches outright.
+            if not name_hits and doc_hits and not any(
+                frequency[term] <= distinctive for term in doc_hits
             ):
-                best = (rarity, len(matched), row[:5])
-        if best is None:
-            return None
-        rarity, overlap, (path, start, end, _kind, text) = best
-        return Chunk(
-            path, start, end, text, SYMBOL_PROSE_SCORE + overlap, "symbol"
-        )
+                continue
+            score = 200.0 * sum(
+                1.0 / max(name_frequency[term], 1) for term in name_hits
+            )
+            score += 40.0 * sum(
+                1.0 / max(frequency[term], 1) for term in doc_hits
+            )
+            score += 8.0 * len(body_hits)
+            if kinds and row[4] in kinds:
+                # A name hit in the kind the question asked for ("which
+                # function …" → a function) is the strongest prose evidence
+                # there is: another kind with the same words is a different
+                # answer, not a tie.
+                score += 200.0 if name_hits else 50.0
+            if score <= 0 or not row[5].strip():
+                continue
+            scored.append((score, len(name_hits), -len(row[5]), row))
+        # Higher score first; among equals the shorter snippet wins, because a
+        # two-line helper is a better answer than a 24-line class body.
+        scored.sort(reverse=True)
+        # A symbol whose kind the question asked for and whose name it matches
+        # is the answer, not a candidate: "which constant …" should not lose to
+        # a function whose body happens to contain the question's other words.
+        # Stable sort, so the score order is untouched within each group.
+        if kinds:
+            scored.sort(
+                key=lambda entry: entry[3][4] in kinds and entry[1] > 0,
+                reverse=True,
+            )
+
+        hits: list[Chunk] = []
+        for score, _name_hits, _length, row in scored[:limit]:
+            name, path, start, end, _kind, snippet, doc = row
+            # The comment above a definition is often the only text that
+            # answers a prose question (it sits outside the def's own lines),
+            # so carry it in the excerpt when it is not already there.
+            text = snippet
+            if doc.strip() and doc.splitlines()[0] not in snippet:
+                text = f"{doc}\n{snippet}"
+            hits.append(
+                Chunk(
+                    path,
+                    start,
+                    end,
+                    text,
+                    min(score, SYMBOL_PROSE_SCORE + 199.0),
+                    "symbol",
+                )
+            )
+        return hits
 
     def search(
         self,
@@ -829,7 +1068,31 @@ class RepoIndex:
             # Definitions beat prose: an exact or prefix name match is stronger
             # evidence than shared words, so it is scored above every bm25 hit
             # and is not subject to the coverage gate.
-            symbol_hits, prose_hit = self._symbol_lookup(connection, query, limit)
+            symbol_hits, class_rows = self._symbol_lookup(connection, query, limit)
+            kinds = asked_kinds(query)
+            # Only a named class anchors the member search: "which ChatSession
+            # method" asks about a member, "which column" does not.
+            anchored = class_rows if "function" in kinds else []
+            # One prose hit, two among a named class's members: the point is to
+            # add the definition the question describes, not to spend every
+            # slot on guesses and hide the bm25 results. Only a kind word opens
+            # the lookup: running it on every question was measured at
+            # retrieval budgets 2, 3 and 6 and never gained a case.
+            prose_hits = []
+            if kinds:
+                prose_hits = self._prose_lookup(
+                    connection, query, 2 if anchored else 1, anchored=anchored
+                )
+            if anchored and prose_hits:
+                # Only drop the class row once a member outranks it: if the
+                # member search found nothing, the class chunk is the most
+                # useful thing we have (it contains its own methods).
+                anchors = set(anchored)
+                symbol_hits = [
+                    hit
+                    for hit in symbol_hits
+                    if (hit.path, hit.start_line, hit.end_line) not in anchors
+                ]
         except sqlite3.Error as exc:
             raise IndexUnavailableError(
                 f"cannot read index {self.db_path}: {exc}; {self._rebuild_hint()}"
@@ -854,10 +1117,21 @@ class RepoIndex:
             scored.append((weight, coverage, score, path, start, end, kind, text))
         scored.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
 
+        # When a question names a class and asks for one of its members, the
+        # member definitions lead and the class row is gone. Otherwise a prose
+        # match waits for a spare slot: promoting it was measured to cost a
+        # case, because the bm25 hits are often already right.
+        replaces_class = bool(anchored and prose_hits)
+        ordered_hits = (
+            list(prose_hits) + list(symbol_hits)
+            if replaces_class
+            else list(symbol_hits)
+        )
+
         kept: list[Chunk] = []
         seen_paths: set[str] = set()
         used = 0
-        for hit in symbol_hits:
+        for hit in ordered_hits:
             if used + len(hit.text) > max_chars:
                 continue
             kept.append(hit)
@@ -865,6 +1139,7 @@ class RepoIndex:
             used += len(hit.text)
             if len(kept) >= limit:
                 break
+        # Everything from here on came from bm25.
         for _weight, _coverage, score, path, start, end, kind, text in scored:
             # A file's best chunk is enough; symbol chunks rank higher, so they
             # win over the window that contains them.
@@ -878,15 +1153,26 @@ class RepoIndex:
             if len(kept) >= limit:
                 break
 
-        # A docstring match is the weakest evidence, so it is offered only when
-        # the chunks that matched the question's own words left room.
-        if (
-            prose_hit is not None
-            and len(kept) < limit
-            and prose_hit.path not in seen_paths
-            and used + len(prose_hit.text) <= max_chars
-        ):
-            kept.append(prose_hit)
+        # A prose match only fills a spare slot: it is weaker evidence than the
+        # chunks that matched the question's own words, and replacing the
+        # weakest of those was measured to cost a case.
+        if prose_hits and not replaces_class and len(kept) < limit:
+            # A prose hit may share a file with an already-kept chunk: the
+            # bm25 row is often an unrelated symbol from the same module, and
+            # refusing on the path hid the one function that answered the
+            # question ("which function decides …" while `_parse_args` from
+            # that file was already kept). Only the same span is a duplicate.
+            kept_spans = {(chunk.path, chunk.start_line) for chunk in kept}
+            for hit in prose_hits:
+                if (hit.path, hit.start_line) in kept_spans:
+                    continue
+                if used + len(hit.text) > max_chars:
+                    continue
+                kept.append(hit)
+                kept_spans.add((hit.path, hit.start_line))
+                used += len(hit.text)
+                if len(kept) >= limit:
+                    break
         return kept
 
 

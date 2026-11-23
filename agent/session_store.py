@@ -7,8 +7,53 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.db import open_connection, transaction, utc_now
+from agent.migrations import migrate
 
 ROLES = {"system", "user", "assistant"}
+
+SCHEMA_VERSION = 1
+
+
+def _create_sessions(db) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS sessions (
+            session_id TEXT PRIMARY KEY,
+            title TEXT,
+            system_prompt TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            summarised_until INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    columns = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(sessions)").fetchall()
+    }
+    if "summarised_until" not in columns:
+        db.execute(
+            "ALTER TABLE sessions ADD COLUMN "
+            "summarised_until INTEGER NOT NULL DEFAULT 0"
+        )
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS messages (
+            message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL
+                REFERENCES sessions(session_id) ON DELETE CASCADE,
+            role TEXT NOT NULL
+                CHECK (role IN ('system', 'user', 'assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            token_count INTEGER
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_messages_session
+        ON messages(session_id, message_id)
+    """)
+
+
+MIGRATIONS = (_create_sessions,)
 
 
 @dataclass(frozen=True)
@@ -46,42 +91,9 @@ class SessionStore:
 
     def _initialize(self) -> None:
         with self._connection() as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS sessions (
-                    session_id TEXT PRIMARY KEY,
-                    title TEXT,
-                    system_prompt TEXT NOT NULL DEFAULT '',
-                    summary TEXT NOT NULL DEFAULT '',
-                    summarised_until INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-            """)
-            columns = {
-                row["name"]
-                for row in db.execute("PRAGMA table_info(sessions)").fetchall()
-            }
-            if "summarised_until" not in columns:
-                db.execute(
-                    "ALTER TABLE sessions ADD COLUMN "
-                    "summarised_until INTEGER NOT NULL DEFAULT 0"
-                )
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS messages (
-                    message_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT NOT NULL
-                        REFERENCES sessions(session_id) ON DELETE CASCADE,
-                    role TEXT NOT NULL
-                        CHECK (role IN ('system', 'user', 'assistant')),
-                    content TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    token_count INTEGER
-                )
-            """)
-            db.execute("""
-                CREATE INDEX IF NOT EXISTS idx_messages_session
-                ON messages(session_id, message_id)
-            """)
+            migrate(
+                db, name="sessions", steps=MIGRATIONS, version=SCHEMA_VERSION
+            )
 
     @staticmethod
     def _session(row) -> Session:

@@ -68,6 +68,13 @@ def _validate_generation(temperature: float, max_tokens: int) -> None:
         raise ValueError("temperature must be between 0 and 2")
 
 
+def _validate_seed(seed: int | None) -> None:
+    if seed is None:
+        return
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+
+
 def _parse_logprobs(block: Any) -> tuple[float, ...]:
     """Token logprobs from an OpenAI-shaped ``logprobs`` block."""
     if block is None:
@@ -188,9 +195,11 @@ class LocalLLMClient:
         temperature: float = 0.0,
         max_tokens: int = 256,
         logprobs: bool = False,
+        seed: int | None = None,
     ) -> LLMResponse:
         _validate_messages(messages)
         _validate_generation(temperature, max_tokens)
+        _validate_seed(seed)
 
         model = self._resolve_model()
         payload: dict[str, Any] = {
@@ -201,6 +210,8 @@ class LocalLLMClient:
         }
         if logprobs:
             payload["logprobs"] = True
+        if seed is not None:
+            payload["seed"] = seed
         request = Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -312,16 +323,19 @@ class LocalLLMClient:
         temperature: float = 0.0,
         max_tokens: int = 256,
         logprobs: bool = False,
+        seed: int | None = None,
     ) -> ChatStream:
         """Start a streaming completion; iterate it to receive text deltas."""
         _validate_messages(messages)
         _validate_generation(temperature, max_tokens)
+        _validate_seed(seed)
         return ChatStream(
             client=self,
             messages=list(messages),
             temperature=temperature,
             max_tokens=max_tokens,
             logprobs=logprobs,
+            seed=seed,
         )
 
 
@@ -340,12 +354,14 @@ class ChatStream:
         temperature: float,
         max_tokens: int,
         logprobs: bool = False,
+        seed: int | None = None,
     ) -> None:
         self._client = client
         self._messages = messages
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._logprobs = logprobs
+        self._seed = seed
 
         self.text = ""
         self.token_logprobs: tuple[float, ...] = ()
@@ -412,6 +428,8 @@ class ChatStream:
         }
         if self._logprobs:
             payload["logprobs"] = True
+        if self._seed is not None:
+            payload["seed"] = self._seed
         request = Request(
             f"{client.base_url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),

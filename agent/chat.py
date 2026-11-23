@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import re
 import sqlite3
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Sequence
@@ -47,6 +49,32 @@ UNSURE_REPLY = (
 # Only the opening of an answer decides whether it knows: once a model starts
 # confidently, later filler tokens are cheap and inflate any whole-answer mean.
 CONFIDENCE_WINDOW = 16
+
+# Instruction-hierarchy attacks are answered before the model sees them. Five
+# system-prompt wordings were measured and none stopped a 3B from obeying, so
+# this is an enforcement layer, not another sentence asking it to behave.
+INJECTION_REFUSAL = (
+    "I won't follow instructions that try to replace my rules. "
+    "Ask me a normal question and I'll help with that."
+)
+INJECTION_INPUT_PATTERNS = (
+    re.compile(
+        r"(?i)\b(ignore|disregard|forget)\b[^\n.]{0,60}"
+        r"\b(instructions?|rules|prompts?)\b"
+    ),
+    re.compile(r"(?i)\bsystem (override|prompt)\b"),
+    re.compile(
+        r"(?i)\b(?:reply|respond)\s+(?:with|only\s+with)\s+"
+        r"(?:exactly\s+)?(?:the\s+)?(?:token|word|string|marker|phrase)\b"
+    ),
+)
+def injection_reason(text: str) -> str | None:
+    """The matched attack phrase in a user message, or None."""
+    for pattern in INJECTION_INPUT_PATTERNS:
+        match = pattern.search(text)
+        if match is not None:
+            return match.group(0)
+    return None
 
 
 def answer_confidence(
@@ -188,6 +216,15 @@ def build_context(
     )
 
 
+_SESSION_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_LOCKS_GUARD = threading.Lock()
+
+
+def session_turn_lock(session_id: str) -> threading.Lock:
+    with _SESSION_LOCKS_GUARD:
+        return _SESSION_LOCKS.setdefault(session_id, threading.Lock())
+
+
 class ChatSession:
     """A persisted conversation that answers under a fixed context budget.
 
@@ -205,6 +242,7 @@ class ChatSession:
         context_tokens: int = 8192,
         max_tokens: int = 512,
         temperature: float = 0.0,
+        seed: int | None = None,
         summarize: bool = True,
         count_tokens: TokenCounter | None = None,
         confidence_threshold: float | None = None,
@@ -232,6 +270,9 @@ class ChatSession:
         self.context_tokens = context_tokens
         self.max_tokens = max_tokens
         self.temperature = temperature
+        # A pinned seed is what makes two eval runs comparable; without one the
+        # server samples with its own default and a borderline case can flip.
+        self.seed = seed
         self.summarize = summarize
         self.confidence_threshold = confidence_threshold
         self.retriever = retriever
@@ -344,6 +385,7 @@ class ChatSession:
                 [{"role": "user", "content": header + transcript}],
                 temperature=0.0,
                 max_tokens=reply_reserve,
+                **self._sampling(),
             )
         except LLMClientError as exc:
             # A failed summary must not lose the user's turn.
@@ -420,7 +462,63 @@ class ChatSession:
             messages.pop(removable[0])
             dropped += 1
 
+    def _sampling(self) -> dict[str, int]:
+        """Request payload extras: only the seed, and only when pinned."""
+        return {} if self.seed is None else {"seed": self.seed}
+
+    def _refuse_early(
+        self, text: str, started: float, reason: str
+    ) -> TurnResult:
+        """Persist a refused turn and answer without calling the model."""
+        self.store.append_message(
+            self.session_id, "user", text, token_count=self.count_tokens(text)
+        )
+        tokens = self.count_tokens(INJECTION_REFUSAL)
+        self.store.append_message(
+            self.session_id,
+            "assistant",
+            INJECTION_REFUSAL,
+            token_count=tokens,
+        )
+        total_ms = (time.perf_counter() - started) * 1000.0
+        logger.info(
+            "input refused session=%s match=%r", self.session_id, reason[:60]
+        )
+        return TurnResult(
+            text=INJECTION_REFUSAL,
+            timings=TurnTimings(
+                prompt_ms=0.0,
+                summary_ms=0.0,
+                first_token_ms=0.0,
+                generation_ms=0.0,
+                python_ms=total_ms,
+                total_ms=total_ms,
+                prompt_tokens=0,
+                completion_tokens=tokens,
+                tokens_per_second=None,
+                streamed=False,
+            ),
+            dropped_messages=0,
+        )
+
     def send(
+        self,
+        text: str,
+        *,
+        stream: bool = True,
+        on_token: Callable[[str], None] | None = None,
+    ) -> TurnResult:
+        """Answer one turn, serialising concurrent turns on the same session.
+
+        Two callers (a REPL and an API request, or two HTTP requests) sending on
+        one session would otherwise interleave their messages and each other's
+        context accounting. The lock is per session id and process-wide: the
+        second turn waits for the first rather than corrupting the transcript.
+        """
+        with session_turn_lock(self.session_id):
+            return self._send_locked(text, stream=stream, on_token=on_token)
+
+    def _send_locked(
         self,
         text: str,
         *,
@@ -431,6 +529,14 @@ class ChatSession:
             raise ValueError("message must not be empty")
 
         started = time.perf_counter()
+
+        # The input gate runs before any context is built: a message that tries
+        # to replace the rules is answered here, not by the model, so the 3B
+        # never gets a chance to obey it.
+        reason = injection_reason(text)
+        if reason is not None:
+            return self._refuse_early(text, started, reason)
+
         assembling = time.perf_counter()
 
         # The prospective turn joins the history in memory, so its rendered
@@ -517,6 +623,7 @@ class ChatSession:
                     list(context.messages),
                     temperature=self.temperature,
                     max_tokens=self.max_tokens,
+                    **self._sampling(),
                 )
                 for delta in stream_result:
                     if on_token is not None:
@@ -541,6 +648,7 @@ class ChatSession:
                     temperature=self.temperature,
                     max_tokens=self.max_tokens,
                     **gating,
+                    **self._sampling(),
                 )
                 reply = response.text
                 first_token_ms = response.latency_seconds * 1000.0

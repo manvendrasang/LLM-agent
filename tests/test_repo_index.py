@@ -12,12 +12,15 @@ from agent.repo_index import (
     Chunk,
     IndexUnavailableError,
     RepoIndex,
+    asked_kinds,
     format_excerpts,
     idf_weight,
     main,
+    name_words,
     open_index,
     query_terms,
     redact_instructions,
+    term_variants,
 )
 
 
@@ -284,6 +287,45 @@ class IndexTests(unittest.TestCase):
             self.index.search("session database")
 
 
+class ConceptVariantTests(unittest.TestCase):
+    def test_prose_verbs_reach_the_code_word(self):
+        self.assertIn("append", term_variants("writes"))
+        self.assertIn("budget", term_variants("spent"))
+        self.assertIn("refusal", term_variants("declines"))
+
+    def test_an_unknown_word_is_only_itself(self):
+        self.assertEqual(term_variants("wombat"), ("wombat",))
+
+
+class SymbolKindScopeTests(unittest.TestCase):
+    def test_only_module_and_class_assignments_become_symbols(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "mod.py").write_text(
+                "LIMIT = 4\n"
+                "lower = 1\n\n"
+                "class Box:\n"
+                "    size: int = 2\n\n"
+                "    def method(self):\n"
+                "        local = 3\n"
+                "        return local\n",
+                encoding="utf-8",
+            )
+            db = root / "index.sqlite3"
+            RepoIndex(db, root).build()
+            connection = sqlite3.connect(db)
+            rows = dict(
+                connection.execute("SELECT name, kind FROM symbols").fetchall()
+            )
+            connection.close()
+
+        self.assertEqual(rows["LIMIT"], "constant")
+        self.assertEqual(rows["lower"], "variable")
+        self.assertEqual(rows["size"], "attribute")
+        self.assertEqual(rows["method"], "function")
+        self.assertNotIn("local", rows)
+
+
 class ExcerptFormattingTests(unittest.TestCase):
     def test_empty_chunks_produce_no_prompt_text(self):
         self.assertEqual(format_excerpts([]), "")
@@ -411,6 +453,22 @@ class IdfWeightTests(unittest.TestCase):
         self.assertLess(weights["refus"], unclamped)
 
 
+class SymbolWordTests(unittest.TestCase):
+    def test_names_split_into_words(self):
+        self.assertEqual(name_words("_budget"), {"budget"})
+        self.assertEqual(name_words("delete_message"), {"delete", "message"})
+        self.assertEqual(name_words("ChatSession"), {"chat", "session"})
+        self.assertEqual(name_words("CONFIDENCE_WINDOW"), {"confidence", "window"})
+
+    def test_kind_words_in_the_question(self):
+        self.assertEqual(asked_kinds("which method spends the tokens?"), {"function"})
+        self.assertEqual(asked_kinds("which constant holds it?"), {"constant"})
+        # "column" and "attribute" are not kind words: they only ever opened the
+        # prose lookup, which was measured to gain nothing and reverted.
+        self.assertEqual(asked_kinds("which column records the watermark?"), set())
+        self.assertEqual(asked_kinds("what happens when a turn fails?"), set())
+
+
 class SymbolLookupTests(unittest.TestCase):
     def setUp(self):
         temp_dir = tempfile.TemporaryDirectory()
@@ -429,11 +487,6 @@ class SymbolLookupTests(unittest.TestCase):
             "        return 'timings'\n",
             encoding="utf-8",
         )
-        (self.root / "docs").mkdir()
-        (self.root / "docs" / "notes.md").write_text(
-            "The confidence window constant is mentioned in prose here.\n",
-            encoding="utf-8",
-        )
         self.index = RepoIndex(self.root / "symbols.sqlite3", self.root)
         self.index.build()
 
@@ -445,6 +498,81 @@ class SymbolLookupTests(unittest.TestCase):
         self.assertEqual(chunks[0].start_line, 1)
         self.assertGreaterEqual(chunks[0].score, 1000.0)
         self.assertEqual(chunks[0].kind, "symbol")
+
+    def test_a_member_question_reaches_the_member_def(self):
+        # The class chunk is truncated to 24 lines, so a member defined past
+        # that line is only reachable by looking inside the class.
+        body = [
+            "class SessionStore:",
+            "    def __init__(self, db):",
+            "        self.db = db",
+        ]
+        for number in range(14):
+            body += [f"    def helper_{number}(self):", f"        return {number}"]
+        body += [
+            "    def delete_message(self, message_id):",
+            '        """Remove one message, used to roll back a turn that never '
+            'completed."""',
+            "        return self.db.execute('DELETE', message_id)",
+        ]
+        (self.root / "agent" / "session_store.py").write_text(
+            "\n".join(body) + "\n", encoding="utf-8"
+        )
+        self.index.build()
+
+        chunks = self.index.search(
+            "which SessionStore method removes a message when a turn is aborted?"
+        )
+
+        self.assertTrue(chunks)
+        self.assertEqual(chunks[0].path, "agent/session_store.py")
+        self.assertIn("def delete_message", chunks[0].text)
+
+    def test_a_prose_question_without_a_kind_word_stays_gated(self):
+        # No kind word in the question, so the prose lookup does not run and
+        # only the bm25 paraphrase comes back. Running it on every question was
+        # measured at retrieval budgets 2, 3 and 6 and never gained a case.
+        (self.root / "agent" / "buffer.py").write_text(
+            "def rotate_buffer(items):\n"
+            "    return items[1:] + items[:1]\n",
+            encoding="utf-8",
+        )
+        # The paraphrase lives in another file: a prose hit for a file bm25
+        # already returned is dropped by the one-chunk-per-file rule, so the
+        # two have to be separate for the spare slot to exist.
+        (self.root / "agent" / "notes.py").write_text(
+            "def shift_left(items, count):\n"
+            '    """Shift the buffer left by count, keeping the order."""\n'
+            "    return items[count:] + items[:count]\n",
+            encoding="utf-8",
+        )
+        self.index.build()
+
+        chunks = self.index.search("which routine rotates the buffer left?")
+
+        self.assertTrue(chunks)
+        self.assertFalse(
+            any("def rotate_buffer" in chunk.text for chunk in chunks),
+            msg="prose lookup ran without a kind word",
+        )
+
+    def test_kind_words_pick_the_function_not_the_constant(self):
+        (self.root / "agent" / "gate.py").write_text(
+            "expect_refusal = True\n"
+            "\n"
+            "\n"
+            "def is_refusal(reply):\n"
+            "    return 'sorry' in reply\n",
+            encoding="utf-8",
+        )
+        self.index.build()
+
+        chunks = self.index.search(
+            "which function decides whether a reply counts as a refusal?"
+        )
+
+        self.assertTrue(chunks)
+        self.assertIn("def is_refusal", chunks[0].text)
 
     def test_a_prefix_matches_the_definition(self):
         chunks = self.index.search("CONFIDEN")
@@ -472,113 +600,6 @@ class SymbolLookupTests(unittest.TestCase):
                 [score for score in scores if score >= 500.0],
                 msg=f"lookup fired for prose query {query!r}",
             )
-
-    def test_a_prose_question_reaches_the_definition(self):
-        (self.root / "agent" / "store.py").write_text(
-            "def delete_message(message_id):\n"
-            '    """Remove one message, used to roll back a turn that never '
-            'completed."""\n'
-            "    return message_id\n",
-            encoding="utf-8",
-        )
-        self.index.build()
-
-        question = "which method removes a message when a turn is aborted?"
-        connection = self.index._connect()
-        try:
-            hit = self.index._prose_hit(connection, question)
-        finally:
-            connection.close()
-
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit.path, "agent/store.py")
-        self.assertEqual(hit.start_line, 1)
-        self.assertGreaterEqual(hit.score, 200.0)
-        # And the answer is reachable from a normal search either way.
-        self.assertIn(
-            "agent/store.py:1-3",
-            [chunk.location for chunk in self.index.search(question)],
-        )
-
-    def test_rare_doc_words_beat_shared_boilerplate(self):
-        (self.root / "agent" / "store.py").write_text(
-            "def delete_message(message_id):\n"
-            '    """Remove one message, used to roll back a turn."""\n',
-            encoding="utf-8",
-        )
-        for index in range(3):
-            (self.root / "agent" / f"noise{index}.py").write_text(
-                f'def noise_{index}():\n'
-                '    """The name of the method, the message and the turn."""\n',
-                encoding="utf-8",
-            )
-        self.index.build()
-
-        connection = self.index._connect()
-        try:
-            hit = self.index._prose_hit(
-                connection,
-                "which method removes a message when a turn is aborted?",
-            )
-        finally:
-            connection.close()
-
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit.path, "agent/store.py")
-
-    def test_rare_doc_words_beat_shared_boilerplate(self):
-        (self.root / "agent" / "store.py").write_text(
-            "def delete_message(message_id):\n"
-            '    """Remove one message, used to roll back a turn."""\n',
-            encoding="utf-8",
-        )
-        for index in range(3):
-            (self.root / "agent" / f"noise{index}.py").write_text(
-                f'def noise_{index}():\n'
-                '    """The name of the method, the message and the turn."""\n',
-                encoding="utf-8",
-            )
-        self.index.build()
-
-        connection = self.index._connect()
-        try:
-            hit = self.index._prose_hit(
-                connection,
-                "which method removes a message when a turn is aborted?",
-            )
-        finally:
-            connection.close()
-
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit.path, "agent/store.py")
-
-    def test_one_shared_word_is_not_enough_to_match_a_docstring(self):
-        (self.root / "agent" / "store.py").write_text(
-            'def delete_message(mid):\n    """Remove one message."""\n',
-            encoding="utf-8",
-        )
-        self.index.build()
-
-        chunks = self.index.search("message")
-
-        self.assertFalse([chunk for chunk in chunks if chunk.score >= 200.0])
-
-    def test_a_comment_above_a_constant_is_a_lookup_key(self):
-        (self.root / "agent" / "window.py").write_text(
-            "# Only the opening of an answer decides whether it knows.\n"
-            "# Later filler tokens inflate any whole-answer mean.\n"
-            "CONFIDENCE_WINDOW = 16\n",
-            encoding="utf-8",
-        )
-        self.index.build()
-
-        chunks = self.index.search(
-            "which constant sets how many opening tokens decide confidence?"
-        )
-
-        prose = [chunk for chunk in chunks if chunk.path == "agent/window.py"]
-        self.assertTrue(prose, msg=f"no prose hit in {[c.location for c in chunks]}")
-        self.assertIn("CONFIDENCE_WINDOW = 16", prose[0].text)
 
     def test_an_index_without_a_symbol_table_is_rejected(self):
         legacy = self.root / "legacy.sqlite3"

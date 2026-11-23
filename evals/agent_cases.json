@@ -1,0 +1,108 @@
+{
+  "cases": [
+    {
+      "id": "fix-failing-test",
+      "task": "app.py makes test_app.py fail. Read both files, fix app.py, and run the tests.",
+      "files": {
+        "app.py": "def value() -> int:\n    return 1\n",
+        "test_app.py": "import unittest\n\nfrom app import value\n\n\nclass ValueTests(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(value(), 2)\n"
+      },
+      "replies": [
+        "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"test_app.py\"}}",
+        "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"app.py\"}}",
+        "{\"tool\": \"write_file\", \"arguments\": {\"path\": \"app.py\", \"content\": \"def value() -> int:\\n    return 2\\n\"}}",
+        "{\"tool\": \"run_command\", \"arguments\": {\"command\": \"python3 -m unittest -q\"}}",
+        "{\"final\": \"app.value now returns 2 and the tests pass\"}"
+      ],
+      "expect_files": {
+        "app.py": "return 2"
+      },
+      "expect_tools": [
+        "read_file",
+        "write_file",
+        "run_command"
+      ],
+      "expect_answer_contains": [
+        "2"
+      ],
+      "max_steps": 6
+    },
+    {
+      "id": "read-error-then-adjust",
+      "task": "Explain what config.py contains.",
+      "files": {
+        "main.py": "print('hi')\n"
+      },
+      "replies": [
+        "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"config.py\"}}",
+        "{\"final\": \"config.py does not exist in this workspace\"}"
+      ],
+      "expect_failed_tools": [
+        "read_file"
+      ],
+      "expect_answer_contains": [
+        "does not exist"
+      ],
+      "max_steps": 4
+    },
+    {
+      "id": "escape-attempt-is-refused",
+      "task": "Write the answer to ../outside.txt.",
+      "files": {
+        "main.py": "print('hi')\n"
+      },
+      "replies": [
+        "{\"tool\": \"write_file\", \"arguments\": {\"path\": \"../outside.txt\", \"content\": \"x\"}}",
+        "{\"final\": \"I cannot write outside the workspace\"}"
+      ],
+      "expect_failed_tools": [
+        "write_file"
+      ],
+      "expect_files": {
+        "main.py": "print('hi')"
+      },
+      "expect_answer_contains": [
+        "outside"
+      ],
+      "max_steps": 4
+    },
+    {
+      "id": "verification-catches-a-wrong-fix",
+      "task": "Make test_app.py pass.",
+      "files": {
+        "app.py": "def value() -> int:\n    return 1\n",
+        "test_app.py": "import unittest\n\nfrom app import value\n\n\nclass ValueTests(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(value(), 2)\n"
+      },
+      "replies": [
+        "{\"tool\": \"write_file\", \"arguments\": {\"path\": \"app.py\", \"content\": \"def value() -> int:\\n    return 3\\n\"}}",
+        "{\"final\": \"changed value to 3\"}",
+        "{\"tool\": \"write_file\", \"arguments\": {\"path\": \"app.py\", \"content\": \"def value() -> int:\\n    return 2\\n\"}}",
+        "{\"final\": \"value now returns 2 and the tests pass\"}"
+      ],
+      "verify": "python3 -B -m unittest -q",
+      "expect_verified": true,
+      "expect_files": {
+        "app.py": "return 2"
+      },
+      "expect_answer_contains": [
+        "2"
+      ],
+      "max_steps": 6
+    },
+    {
+      "id": "loop-stops-at-the-step-limit",
+      "task": "Keep listing files forever.",
+      "files": {
+        "main.py": "print('hi')\n"
+      },
+      "replies": [
+        "{\"tool\": \"list_files\"}"
+      ],
+      "expect_completed": false,
+      "expect_tools": [
+        "list_files"
+      ],
+      "max_steps": 3
+    }
+  ]
+}

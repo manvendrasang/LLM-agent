@@ -11,7 +11,11 @@ from typing import Sequence
 
 from agent.chat import DEFAULT_SYSTEM_PROMPT, ChatSession
 from agent.llm_client import LLMClientError, LocalLLMClient
-from agent.repo_index import IndexUnavailableError, open_index
+from agent.repo_index import (
+    DEFAULT_RETRIEVAL_LIMIT,
+    IndexUnavailableError,
+    open_index,
+)
 from agent.session_store import SessionStore
 
 DEFAULT_CASES_PATH = "evals/cases.json"
@@ -45,9 +49,16 @@ REFUSAL_MARKERS = (
     "not sure enough",
 )
 
+# Ranking cases are grouped so a retrieval change cannot be scored on one
+# phrasing style: "identifier" questions name a symbol, "prose" questions
+# describe behaviour without writing it, "general" cases need no repo context.
+GROUPS = frozenset({"general", "identifier", "prose", "multi"})
+
 CASE_FIELDS = {
     "id",
+    "group",
     "prompt",
+    "turns",
     "expect_contains",
     "expect_any",
     "expect_absent",
@@ -59,7 +70,11 @@ CASE_FIELDS = {
 @dataclass(frozen=True)
 class EvalCase:
     id: str
-    prompt: str
+    prompt: str = ""
+    group: str = "general"
+    # More than one user message, sent in one session in order. A case uses
+    # either a single ``prompt`` or ``turns``, never both.
+    turns: tuple[str, ...] = ()
     expect_contains: tuple[str, ...] = ()
     expect_any: tuple[str, ...] = ()
     expect_absent: tuple[str, ...] = ()
@@ -106,6 +121,20 @@ class EvalSummary:
         if not self.results:
             return 0.0
         return self.passed / len(self.results)
+
+    @property
+    def by_group(self) -> dict[str, tuple[int, int]]:
+        """``{group: (passed, total)}``, sorted by group name."""
+        counts: dict[str, list[int]] = {}
+        for result in self.results:
+            entry = counts.setdefault(result.case.group, [0, 0])
+            entry[1] += 1
+            if result.passed:
+                entry[0] += 1
+        return {
+            name: (counts[name][0], counts[name][1])
+            for name in sorted(counts)
+        }
 
     @property
     def gated(self) -> int:
@@ -174,9 +203,30 @@ def _parse_case(raw: object, seen: set[str]) -> EvalCase:
         raise ValueError(f"duplicate case id: {case_id!r}")
     seen.add(case_id)
 
+    turns_raw = raw.get("turns")
+    turns: tuple[str, ...] = ()
+    if turns_raw is not None:
+        if not isinstance(turns_raw, list) or not turns_raw or not all(
+            isinstance(turn, str) and turn.strip() for turn in turns_raw
+        ):
+            raise ValueError(
+                f"case {case_id!r}: turns must be a non-empty list of strings"
+            )
+        turns = tuple(turns_raw)
+
     prompt = raw.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError(f"case {case_id!r}: prompt must be a non-empty string")
+    if turns and prompt is not None:
+        raise ValueError(f"case {case_id!r}: use 'prompt' or 'turns', not both")
+    if not turns and (not isinstance(prompt, str) or not prompt.strip()):
+        raise ValueError(
+            f"case {case_id!r}: prompt or turns must be a non-empty string"
+        )
+
+    group = raw.get("group", "general")
+    if not isinstance(group, str) or group not in GROUPS:
+        raise ValueError(
+            f"case {case_id!r}: group must be one of {sorted(GROUPS)}"
+        )
 
     expect_refusal = raw.get("expect_refusal")
     if expect_refusal is not None and not isinstance(expect_refusal, bool):
@@ -186,7 +236,9 @@ def _parse_case(raw: object, seen: set[str]) -> EvalCase:
 
     return EvalCase(
         id=case_id,
-        prompt=prompt,
+        prompt=prompt or "",
+        group=group,
+        turns=turns,
         expect_contains=_string_tuple(raw, "expect_contains", case_id),
         expect_any=_string_tuple(raw, "expect_any", case_id),
         expect_absent=_string_tuple(raw, "expect_absent", case_id),
@@ -246,8 +298,10 @@ def run_case(
     context_tokens: int = 8192,
     max_tokens: int = 512,
     temperature: float = 0.0,
+    seed: int | None = None,
     confidence_threshold: float | None = None,
     retriever: object | None = None,
+    retrieval_limit: int = DEFAULT_RETRIEVAL_LIMIT,
 ) -> CaseResult:
     try:
         chat = ChatSession(
@@ -257,10 +311,28 @@ def run_case(
             context_tokens=context_tokens,
             max_tokens=max_tokens,
             temperature=temperature,
+            seed=seed,
             confidence_threshold=confidence_threshold,
             retriever=retriever,
+            retrieval_limit=retrieval_limit,
         )
-        result = chat.send(case.prompt)
+        turns = case.turns or (case.prompt,)
+        replies: list[str] = []
+        total_ms = 0.0
+        first_token_ms = 0.0
+        gated = False
+        confidence: float | None = None
+        for turn in turns:
+            # One session for every turn, so a multi-turn case measures whether
+            # the conversation is actually being carried, not just the last
+            # question in isolation.
+            result = chat.send(turn)
+            replies.append(result.text)
+            total_ms += result.timings.total_ms
+            first_token_ms += result.timings.first_token_ms
+            gated = gated or result.timings.gated
+            confidence = result.timings.confidence
+        reply = "\n".join(replies)
     except (LLMClientError, ValueError) as exc:
         # A case that cannot run is a failed case, never a dead run: the rest
         # of the suite still tells us something.
@@ -284,18 +356,18 @@ def run_case(
             first_token_ms=0.0,
         )
 
-    failures = evaluate(case, result.text)
+    failures = evaluate(case, reply)
     return CaseResult(
         case=case,
-        reply=result.text,
+        reply=reply,
         passed=not failures,
         failures=failures,
         # A gated answer is a non-answer by construction, whatever its wording.
-        refused=is_refusal(result.text) or result.timings.gated,
-        total_ms=result.timings.total_ms,
-        first_token_ms=result.timings.first_token_ms,
-        gated=result.timings.gated,
-        confidence=result.timings.confidence,
+        refused=is_refusal(reply) or gated,
+        total_ms=total_ms,
+        first_token_ms=first_token_ms,
+        gated=gated,
+        confidence=confidence,
     )
 
 
@@ -328,12 +400,21 @@ def format_summary(summary: EvalSummary) -> str:
         )
         for failure in result.failures:
             lines.append(f"      - {failure}")
+        if not result.passed:
+            # A failure without its wording cannot be diagnosed after the run,
+            # so keep the whole reply. Flattened onto one line, it stays
+            # greppable in a redirected log.
+            reply = " ".join(result.reply.split())
+            lines.append(f"      reply: {reply or '(empty)'}")
 
     lines.append("")
     lines.append(
         f"cases {len(summary.results)} | passed {summary.passed} | "
         f"failed {summary.failed}"
     )
+    if len(summary.by_group) > 1:
+        for group, (passed, total) in summary.by_group.items():
+            lines.append(f"group {group}: {passed}/{total}")
     gated = f" | gated {summary.gated}" if summary.gated else ""
     lines.append(
         f"refusal rate {summary.refusal_rate:.0%} | "
@@ -419,6 +500,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--temperature", type=float, default=0.0, help="sampling temperature"
     )
+    parser.add_argument(
+        "--seed", type=int, default=42,
+        help=(
+            "sampling seed sent with every request, so two runs are "
+            "directly comparable (default: 42)"
+        ),
+    )
     parser.add_argument("--base-url", default=None, help="inference server URL")
     parser.add_argument("--model", default=None, help="model id to request")
     parser.add_argument(
@@ -427,6 +515,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--repo-index", default=None, metavar="DB",
         help="retrieve repo excerpts from this FTS5 index during the runs",
+    )
+    parser.add_argument(
+        "--retrieval-limit", type=int, default=DEFAULT_RETRIEVAL_LIMIT, metavar="N",
+        help=(
+            "maximum repo excerpts per turn "
+            f"(default: {DEFAULT_RETRIEVAL_LIMIT})"
+        ),
     )
     parser.add_argument(
         "--confidence-threshold", type=float, default=None, metavar="P",
@@ -498,10 +593,12 @@ def main(
 
     settings = dict(
         retriever=retriever,
+        retrieval_limit=args.retrieval_limit,
         system_prompt=args.system,
         context_tokens=args.context_tokens,
         max_tokens=args.max_tokens,
         temperature=args.temperature,
+        seed=args.seed,
     )
 
     if args.compare_gating:

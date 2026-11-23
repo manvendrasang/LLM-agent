@@ -1,0 +1,59 @@
+[
+  {
+    "id": "fix-add-bug",
+    "task": "app.py is wrong: add() returns the difference instead of the sum, so test_app.py fails. Read the files, fix add(), and run the test.",
+    "files": {
+      "app.py": "def add(a, b):\n    return a - b\n",
+      "test_app.py": "import unittest\n\nfrom app import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+    },
+    "max_steps": 6,
+    "verify": "python3 -m unittest -q test_app",
+    "expect_files": {
+      "app.py": "a + b"
+    },
+    "expect_completed": true,
+    "expect_verified": true
+  },
+  {
+    "id": "add-clamp",
+    "task": "Add a clamp(value, low, high) function to mathx.py so test_mathx.py passes. It returns value limited to the range [low, high].",
+    "files": {
+      "mathx.py": "def square(x):\n    return x * x\n",
+      "test_mathx.py": "import unittest\n\nfrom mathx import clamp\n\n\nclass ClampTests(unittest.TestCase):\n    def test_inside(self):\n        self.assertEqual(clamp(5, 0, 10), 5)\n\n    def test_low(self):\n        self.assertEqual(clamp(-3, 0, 10), 0)\n\n    def test_high(self):\n        self.assertEqual(clamp(42, 0, 10), 10)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+    },
+    "max_steps": 6,
+    "verify": "python3 -m unittest -q test_mathx",
+    "expect_files": {
+      "mathx.py": "def clamp"
+    },
+    "expect_completed": true,
+    "expect_verified": true
+  },
+  {
+    "id": "misspelled-call",
+    "task": "`python3 -c \"import main; main.run()\"` fails with a NameError because main.py calls a misspelled function. Find the typo and fix it.",
+    "files": {
+      "calc.py": "def double(x):\n    return x * 2\n",
+      "main.py": "from calc import double\n\n\ndef run():\n    return duble(21)\n"
+    },
+    "max_steps": 6,
+    "verify": "python3 -c \"import main; assert main.run() == 42\"",
+    "expect_files": {
+      "main.py": "double(21)"
+    },
+    "expect_completed": true,
+    "expect_verified": true
+  },
+  {
+    "id": "read-constant",
+    "task": "Which constant in config.py holds the greeting text, and what is its exact value? Do not edit anything.",
+    "files": {
+      "config.py": "GREETING = \"hello world\"\nTIMEOUT = 30\n"
+    },
+    "max_steps": 4,
+    "expect_answer_contains": [
+      "hello world"
+    ],
+    "expect_completed": true
+  }
+]
