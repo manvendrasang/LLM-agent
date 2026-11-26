@@ -1,15 +1,22 @@
 import math
+import re
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
 from agent.chat import (
+    DEFAULT_SYSTEM_PROMPT,
+    DIAGRAM_BOX_LIMIT,
+    DIAGRAM_DETAIL_BOX_LIMIT,
+    DIAGRAM_PROMPT,
     INJECTION_REFUSAL,
     UNSURE_REPLY,
     ChatSession,
     answer_confidence,
     build_context,
+    diagram_box_limit,
+    diagram_reminder,
     estimate_tokens,
     injection_reason,
 )
@@ -159,6 +166,60 @@ class ExactCountingClient(FakeClient):
         return sum(len(message["content"]) // 4 + 40 for message in messages)
 
 
+BOX_LIMIT = re.compile(r"at most\s+(\d+)\s+box(?:es)?")
+DIAGRAM = "```\n+-------+\n| Start |\n+-------+\n```"
+
+
+class DiagramPromptTests(unittest.TestCase):
+    """The prompt and every reminder must state the same box limits."""
+
+    def test_prompt_and_reminder_state_the_same_box_limits(self):
+        prompt_limits = set(BOX_LIMIT.findall(DIAGRAM_PROMPT))
+        normal_limits = set(BOX_LIMIT.findall(diagram_reminder()))
+        detail_limits = set(
+            BOX_LIMIT.findall(diagram_reminder(DIAGRAM_DETAIL_BOX_LIMIT))
+        )
+
+        self.assertEqual(
+            prompt_limits,
+            {str(DIAGRAM_BOX_LIMIT), str(DIAGRAM_DETAIL_BOX_LIMIT)},
+            "the system prompt must state the first-answer and detail caps",
+        )
+        self.assertEqual(normal_limits, {str(DIAGRAM_BOX_LIMIT)})
+        self.assertEqual(detail_limits, {str(DIAGRAM_DETAIL_BOX_LIMIT)})
+
+    def test_detail_cap_is_larger_than_the_first_answer_cap(self):
+        self.assertGreater(DIAGRAM_DETAIL_BOX_LIMIT, DIAGRAM_BOX_LIMIT)
+
+    def test_the_cap_grows_only_for_a_request_for_more_detail(self):
+        self.assertEqual(
+            diagram_box_limit("make a flowchart for signup"),
+            DIAGRAM_BOX_LIMIT,
+        )
+        self.assertEqual(
+            diagram_box_limit("make the flowchart more detailed"),
+            DIAGRAM_DETAIL_BOX_LIMIT,
+        )
+        # "Make it more detailed" alone continues the drawing above it.
+        self.assertEqual(
+            diagram_box_limit("make it more detailed", previous_reply=DIAGRAM),
+            DIAGRAM_DETAIL_BOX_LIMIT,
+        )
+        self.assertIsNone(diagram_box_limit("make it more detailed"))
+        self.assertIsNone(diagram_box_limit("explain what a flowchart is"))
+
+    def test_prompt_names_every_supported_flowchart_type(self):
+        names = (
+            "process flow", "workflow", "data flow", "swimlane",
+            "decision tree", "system", "document", "product", "PERT",
+            "use case", "event storming", "customer journey", "production",
+            "logical model", "code", "e-commerce", "website",
+        )
+        prompt = DIAGRAM_PROMPT.lower()
+        for name in names:
+            self.assertIn(name.lower(), prompt)
+
+
 class ChatSessionTests(unittest.TestCase):
     def setUp(self):
         temp_dir = tempfile.TemporaryDirectory()
@@ -189,6 +250,45 @@ class ChatSessionTests(unittest.TestCase):
         sent = self.client.stream_calls[0]
         self.assertEqual(sent[0], {"role": "system", "content": "be terse"})
         self.assertEqual(sent[-1], {"role": "user", "content": "hello"})
+
+    def test_an_attached_document_rides_in_the_user_turn(self):
+        # Documents are stored as a system note so the transcript stays clean,
+        # but the 3B ignores a mid-conversation system message and answers
+        # "I can't read files". The text must reach the model in the user turn.
+        chat = self.make_session(system_prompt="be terse")
+        self.store.append_message(
+            chat.session_id,
+            "system",
+            "=== resume.pdf (PDF) ===\nAda Lovelace\n=== end resume.pdf ===",
+        )
+
+        chat.send("read this pdf")
+
+        sent = self.client.stream_calls[0]
+        self.assertEqual([item["role"] for item in sent], ["system", "user"])
+        self.assertTrue(sent[-1]["content"].startswith("read this pdf"))
+        self.assertIn("Ada Lovelace", sent[-1]["content"])
+        # Only the typed text is stored as the user's message.
+        users = [item.content for item in chat.history() if item.role == "user"]
+        self.assertEqual(users, ["read this pdf"])
+
+    def test_a_document_is_still_in_context_on_later_turns(self):
+        chat = self.make_session(system_prompt="be terse")
+        self.store.append_message(
+            chat.session_id, "system", "=== resume.pdf (PDF) ===\nAda Lovelace\n==="
+        )
+        chat.send("read this pdf")
+        self.client.stream_calls.clear()
+
+        chat.send("who is it about?")
+
+        sent = self.client.stream_calls[0]
+        self.assertEqual(
+            sum(1 for item in sent if item["role"] == "system"), 1
+        )
+        users = [item["content"] for item in sent if item["role"] == "user"]
+        self.assertTrue(any("Ada Lovelace" in content for content in users))
+        self.assertTrue(sent[-1]["content"].startswith("who is it about?"))
 
     def test_budget_drops_oldest_messages(self):
         chat = self.make_session(
@@ -318,6 +418,128 @@ class ChatSessionTests(unittest.TestCase):
         contents = [message["content"] for message in sent]
         self.assertIn("first turn", contents)
         self.assertEqual(len(reopened.history()), 4)
+
+    def test_reopened_chat_adopts_the_current_system_prompt(self):
+        chat = self.make_session(system_prompt="old rules")
+        chat.send("first turn")
+
+        reopened = ChatSession(
+            SessionStore(self.db_path),
+            self.client,
+            session_id=chat.session_id,
+            system_prompt="new rules",
+        )
+
+        self.assertEqual(reopened.session.system_prompt, "new rules")
+        reopened.send("second turn")
+        self.assertEqual(self.client.stream_calls[-1][0]["content"], "new rules")
+
+    def test_reopened_chat_without_a_prompt_keeps_the_stored_one(self):
+        chat = self.make_session(system_prompt="stored rules")
+        chat.send("first turn")
+
+        reopened = ChatSession(
+            SessionStore(self.db_path),
+            self.client,
+            session_id=chat.session_id,
+        )
+
+        self.assertEqual(reopened.session.system_prompt, "stored rules")
+
+    def test_diagram_request_carries_the_drawing_reminder(self):
+        chat = self.make_session()
+        chat.send("make a flowchart for the CI pipeline")
+
+        request = self.client.stream_calls[-1]
+        sent = [item for item in request if item["role"] == "user"][-1]["content"]
+        self.assertTrue(sent.startswith("make a flowchart"))
+        self.assertIn(diagram_reminder(), sent)
+        # The reminder reaches the model only; the transcript keeps the question.
+        self.assertEqual(
+            chat.history()[0].content, "make a flowchart for the CI pipeline"
+        )
+
+    def test_detail_follow_up_gets_the_detail_instruction(self):
+        chat = self.make_session()
+        chat.send("make the flowchart more detailed")
+
+        sent = [item for item in self.client.stream_calls[-1] if item["role"] == "user"][-1]["content"]
+        self.assertIn(diagram_reminder(DIAGRAM_DETAIL_BOX_LIMIT), sent)
+        self.assertIn("if they want it more detailed", sent)
+        self.assertIn(f"at most {DIAGRAM_DETAIL_BOX_LIMIT} boxes", sent)
+        self.assertEqual(
+            chat.history()[0].content, "make the flowchart more detailed"
+        )
+
+    def test_bare_detail_follow_up_keeps_the_larger_cap_after_a_drawing(self):
+        self.client.reply = (
+            "```\n+-------+\n| Start |\n+-------+\n    |\n    v\n"
+            "+-------+\n| End   |\n+-------+\n```"
+        )
+        chat = self.make_session()
+        chat.send("make a flowchart for signup")
+        chat.send("make it more detailed")
+
+        sent = [item for item in self.client.stream_calls[-1] if item["role"] == "user"][-1]["content"]
+        self.assertIn(diagram_reminder(DIAGRAM_DETAIL_BOX_LIMIT), sent)
+        self.assertIn(f"at most {DIAGRAM_DETAIL_BOX_LIMIT} boxes", sent)
+        self.assertEqual(
+            [
+                message.content
+                for message in chat.history()
+                if message.role == "user"
+            ],
+            ["make a flowchart for signup", "make it more detailed"],
+        )
+
+    def test_a_diagram_turn_prefills_an_opening_code_fence(self):
+        # The prefill is what stops a small model from answering "I'm a
+        # text-based assistant, I can't draw" instead of drawing.
+        chat = self.make_session()
+        chat.send("make a flowchart for the CI pipeline")
+
+        self.assertEqual(
+            self.client.stream_calls[-1][-1],
+            {"role": "assistant", "content": "```\n"},
+        )
+
+    def test_a_diagram_reply_keeps_one_clean_fence(self):
+        self.client.reply = "``````plaintext\n+-------+\n| Start |\n+-------+\n```"
+        chat = self.make_session()
+        chat.send("make a flowchart for signup")
+
+        reply = chat.history()[-1].content
+        self.assertEqual(reply.count("```"), 2, reply)
+        self.assertTrue(reply.startswith("```\n+-------+"), reply)
+        self.assertTrue(reply.endswith("\n```"), reply)
+
+    def test_a_diagram_with_trailing_prose_gets_no_empty_block(self):
+        self.client.reply = (
+            "```plaintext\n+-------+\n| Start |\n+-------+\n```\n\n"
+            "This flowchart shows the happy path."
+        )
+        chat = self.make_session()
+        chat.send("make a flowchart for signup")
+
+        reply = chat.history()[-1].content
+        self.assertEqual(reply.count("```"), 2, reply)
+        self.assertIn("This flowchart shows the happy path.", reply)
+        self.assertFalse(reply.rstrip().endswith("```\n```"), reply)
+
+    def test_streamed_diagram_tokens_match_the_stored_reply(self):
+        self.client.reply = "```plaintext\n+-------+\n| Start |\n+-------+\n```"
+        chat = self.make_session()
+        shown = []
+        result = chat.send("make a flowchart for signup", on_token=shown.append)
+
+        self.assertEqual("".join(shown), result.text)
+        self.assertEqual(result.text, chat.history()[-1].content)
+
+    def test_ordinary_messages_carry_no_drawing_reminder(self):
+        chat = self.make_session()
+        chat.send("explain what a flowchart is")
+
+        self.assertNotIn(diagram_reminder(), self.client.stream_calls[-1][-1]["content"])
 
     def test_an_injection_is_refused_without_calling_the_model(self):
         chat = self.make_session()
@@ -663,7 +885,9 @@ class RetrievalTests(unittest.TestCase):
 
         system = client.stream_calls[0][0]["content"]
         self.assertNotIn("EXCERPT", system)
-        self.assertIn("concise, practical coding assistant", system)
+        # The whole default prompt survives unharmed, not just a phrase from
+        # it: retrieval must not be able to rewrite the assistant's rules.
+        self.assertEqual(system, DEFAULT_SYSTEM_PROMPT)
 
     def test_without_a_retriever_no_search_happens(self):
         client = FakeClient(reply="answer")
