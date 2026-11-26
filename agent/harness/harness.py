@@ -1,0 +1,973 @@
+"""The self-correcting harness: plan, route, execute, verify, remember.
+
+One run is a small state machine:
+
+    goal -> intent + plan -> per-step specialist -> tool loop -> check
+         -> (corrective step on failure) -> synthesis -> evaluation -> memory
+
+The model is never asked to hold the whole task. It gets one step, the tools
+that role may use, a compact repository context and the evidence already
+gathered. When a check fails, the failure text becomes the next step's input.
+Everything else -- routing, tool validation, citation checks, test runs, memory
+writes -- is code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+from agent.agent_loop import Action, parse_action
+from agent.llm_client import LocalLLMClient
+from agent.security import Policy
+from agent.tools import Workspace
+from agent.trace import Tracer
+
+from agent.harness.answers import answer_issues, plan_answer
+from agent.harness.codebase import CodebaseMap
+from agent.harness.context import (
+    ContextBuilder,
+    ContextItem,
+    ContextPackage,
+    ContextPlanner,
+)
+from agent.harness.evaluation import Evaluation, assess
+from agent.harness.knowledge import KnowledgeIndex
+from agent.harness.memory import MemoryStore
+from agent.harness.orchestrator import (
+    Orchestrator,
+    Plan,
+    PlanStep,
+    classify,
+    format_plan,
+)
+from agent.harness.registry import ToolRegistry
+from agent.harness.research import (
+    ArxivProvider,
+    ResearchPipeline,
+    ResearchReport,
+    SemanticScholarProvider,
+    WikipediaProvider,
+)
+from agent.harness.specialists import Specialist, for_agent
+from agent.harness.tasks import (
+    CLASSIFIED,
+    CONTEXT_BUILDING,
+    EXECUTING,
+    FAILED,
+    PLANNED,
+    READY,
+    VALIDATING,
+    TaskManager,
+)
+from agent.harness.telemetry import Metrics, MetricsStore
+from agent.harness.verify import (
+    Check,
+    VerificationReport,
+    check_absence_claims,
+    check_answer,
+    check_citations,
+    check_code_symbols,
+    check_goal_grounding,
+    check_test_claims,
+    run_tests,
+    quality_gate,
+    verify_answer,
+)
+
+DEFAULT_MEMORY_DB = "state/harness.sqlite3"
+DEFAULT_CONTEXT_CHARS = 24_000
+
+
+@dataclass(frozen=True)
+class HarnessConfig:
+    max_steps: int = 8
+    max_replans: int = 1
+    context_tokens: int = 4000
+    observation_chars: int = 3000
+    temperature: float = 0.2
+    max_tokens: int = 700
+    synthesise: bool = True
+    run_tests: bool = True
+
+
+@dataclass(frozen=True)
+class StepOutcome:
+    step: PlanStep
+    answer: str
+    ok: bool
+    tools: tuple[str, ...]
+    failure: str = ""
+    verification: VerificationReport | None = None
+    tokens: int = 0
+    context_tokens: int = 0
+
+
+@dataclass
+class HarnessResult:
+    goal: str
+    intent: str
+    complexity: str
+    plan: Plan
+    steps: tuple[StepOutcome, ...]
+    answer: str
+    verification: VerificationReport
+    evaluation: Evaluation
+    episode_id: str
+    research: ResearchReport | None = None
+    tokens: int = 0
+    duration_ms: float = 0.0
+    task_id: str = ""
+    context_tokens: int = 0
+    metrics: dict | None = None
+
+    @property
+    def completed(self) -> bool:
+        return self.evaluation.task_completed
+
+
+class SpecialistRunner:
+    """The JSON tool loop for one specialist step."""
+
+    def __init__(
+        self,
+        client,
+        registry: ToolRegistry,
+        config: HarnessConfig,
+    ) -> None:
+        self.client = client
+        self.registry = registry
+        self.config = config
+
+    def _system(
+        self,
+        *,
+        specialist: Specialist,
+        step: PlanStep,
+        goal: str,
+        plan: Plan,
+        context: str,
+    ) -> str:
+        titles = "\n".join(
+            f"{item.index}. {item.title} [{item.agent}]" for item in plan.steps
+        )
+        tools = self.registry.describe(specialist.tools)
+        context_block = f"\nContext:\n{context}\n" if context.strip() else ""
+        return f"""You are the {specialist.title} in a task harness.
+{specialist.instructions}
+
+Overall goal: {goal}
+Overall plan:
+{titles}
+
+Your step ({step.index}/{len(plan.steps)}): {step.title}
+{step.instruction}
+{context_block}
+You may use only these tools:
+{tools}
+
+Reply with exactly one JSON object and nothing else.
+
+To use a tool:
+{{"tool": "read_file", "arguments": {{"path": "agent/chat.py"}}}}
+
+When this step is complete:
+{{"final": "the result of this step, complete enough to use"}}
+
+Rules:
+- Never invent file contents, command output, test results or citations.
+- Read a file before you write it.
+- If a tool fails, read the error and adjust; do not repeat the same call.
+- Keep every reply to one JSON object, at most {min(specialist.max_steps, self.config.max_steps) - 1} tool calls.
+"""
+
+    def run(
+        self,
+        *,
+        specialist: Specialist,
+        step: PlanStep,
+        goal: str,
+        plan: Plan,
+        context: str = "",
+    ) -> StepOutcome:
+        messages: list[dict[str, str]] = [
+            {
+                "role": "system",
+                "content": self._system(
+                    specialist=specialist,
+                    step=step,
+                    goal=goal,
+                    plan=plan,
+                    context=context,
+                ),
+            },
+            {"role": "user", "content": f"Begin step {step.index}: {step.title}."},
+        ]
+        tools: list[str] = []
+        invalid = 0
+        tokens = 0
+        budget = min(specialist.max_steps, self.config.max_steps)
+
+        for turn in range(budget):
+            if turn == budget - 1:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "This is your last turn. Reply now with one "
+                        '{"final": "..."} object; do not call another tool.',
+                    }
+                )
+            response = self.client.chat(
+                messages,
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+            )
+            tokens += int(getattr(response, "completion_tokens", 0) or 0)
+            tokens += int(getattr(response, "prompt_tokens", 0) or 0)
+            reply = response.text
+            action: Action = parse_action(reply)
+            if action.kind == "tool" and action.tool:
+                result = self.registry.call(
+                    action.tool, action.arguments, allowed=specialist.tools
+                )
+                tools.append(action.tool)
+                messages.append({"role": "assistant", "content": reply})
+                observation = result.output[: self.config.observation_chars]
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": f"Observation ({action.tool}):\n{observation}",
+                    }
+                )
+                self._trim(messages)
+                continue
+            if action.kind == "final" and action.text.strip():
+                return StepOutcome(
+                    step=step,
+                    answer=action.text.strip(),
+                    ok=True,
+                    tools=tuple(tools),
+                    tokens=tokens,
+                )
+            invalid += 1
+            messages.append({"role": "assistant", "content": reply})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "Reply with exactly one JSON object: either "
+                    '{"tool": "...", "arguments": {...}} or {"final": "..."}.',
+                }
+            )
+            self._trim(messages)
+            if invalid >= 2:
+                return StepOutcome(
+                    step=step,
+                    answer="",
+                    ok=False,
+                    tools=tuple(tools),
+                    failure="model did not follow the JSON protocol",
+                    tokens=tokens,
+                )
+        return StepOutcome(
+            step=step,
+            answer="",
+            ok=False,
+            tools=tuple(tools),
+            failure=f"step budget of {budget} model turns exhausted",
+            tokens=tokens,
+        )
+
+    def _trim(self, messages: list[dict[str, str]]) -> None:
+        total = sum(len(message["content"]) for message in messages)
+        while total > DEFAULT_CONTEXT_CHARS and len(messages) > 3:
+            # Drop the oldest observation exchange, never the system prompt or
+            # the newest turn.
+            del messages[1:3]
+            total = sum(len(message["content"]) for message in messages)
+
+
+class Harness:
+    """Wires the components together and owns the run's life cycle."""
+
+    def __init__(
+        self,
+        client,
+        workspace: Workspace,
+        *,
+        memory: MemoryStore | None = None,
+        codebase: CodebaseMap | None = None,
+        index=None,
+        tracer: Tracer | None = None,
+        config: HarnessConfig | None = None,
+        research: ResearchPipeline | None = None,
+        tasks: TaskManager | None = None,
+        telemetry: MetricsStore | None = None,
+        knowledge: KnowledgeIndex | None = None,
+        on_event: Callable[[str, dict], None] | None = None,
+    ) -> None:
+        self.client = client
+        self.workspace = workspace
+        self.memory = memory or MemoryStore(workspace.root / DEFAULT_MEMORY_DB)
+        self.codebase = codebase or CodebaseMap(workspace.root)
+        self.tracer = tracer
+        self.config = config or HarnessConfig()
+        self.research_pipeline = research
+        self.on_event = on_event
+        self.tasks = tasks or TaskManager(self.memory.db_path)
+        self.telemetry = telemetry or MetricsStore(self.memory.db_path)
+        self.knowledge = knowledge or KnowledgeIndex(self.codebase, retriever=index)
+        self.context_planner = ContextPlanner()
+        self.context_builder = ContextBuilder()
+        self.orchestrator = Orchestrator(max_replans=self.config.max_replans)
+        self.registry = ToolRegistry(
+            workspace,
+            codebase=self.codebase,
+            index=index,
+            tracer=tracer,
+        )
+        self.runner = SpecialistRunner(client, self.registry, self.config)
+        self._source_count = 0
+
+    def _emit(self, kind: str, **payload) -> None:
+        if self.on_event is not None:
+            self.on_event(kind, payload)
+
+    # -- context -------------------------------------------------------
+
+    def _context_items(
+        self, goal: str, step: PlanStep, research: ResearchReport | None
+    ) -> list[ContextItem]:
+        items: list[ContextItem] = []
+        try:
+            items.extend(self.memory.recall_items(goal, limit=3))
+        except Exception:  # memory must never stop the task
+            pass
+        try:
+            query = f"{goal} {step.instruction}"
+            items.extend(self.knowledge.context_items(query, limit=4))
+        except Exception:
+            pass
+        if research is not None and step.agent == "researcher" and self.research_pipeline:
+            items.append(
+                ContextItem(
+                    "research",
+                    self.research_pipeline.prompt_context(research),
+                    score=1.0,
+                    reference="research report",
+                    authority=0.9,
+                )
+            )
+        return items
+
+    def _step_context(
+        self,
+        step: PlanStep,
+        goal: str,
+        intent: str,
+        research: ResearchReport | None,
+    ) -> ContextPackage:
+        plan = self.context_planner.plan(
+            f"{goal} {step.instruction}",
+            intent,
+            total_tokens=self.config.context_tokens,
+            reserve_tokens=self.config.max_tokens,
+        )
+        return self.context_builder.build(
+            f"{goal} {step.instruction}",
+            self._context_items(goal, step, research),
+            plan=plan,
+        )
+
+    # -- checks --------------------------------------------------------
+
+    def _verify_step(
+        self, step: PlanStep, outcome: StepOutcome
+    ) -> VerificationReport:
+        checks = check_answer(outcome.answer)
+        if step.verify == "tests" and self.config.run_tests:
+            checks.append(run_tests(self.workspace))
+        elif step.verify == "citations":
+            if self._source_count:
+                checks.append(check_citations(outcome.answer, self._source_count))
+        return VerificationReport(tuple(checks))
+
+    # -- synthesis -----------------------------------------------------
+
+    def _synthesise(self, goal: str, outcomes: Sequence[StepOutcome]) -> str:
+        usable = [outcome for outcome in outcomes if outcome.answer.strip()]
+        if not usable:
+            return ""
+        body = "\n\n".join(
+            f"## {outcome.step.title} ({outcome.step.agent})\n{outcome.answer}"
+            for outcome in usable
+        )
+        if not self.config.synthesise:
+            return usable[-1].answer
+        prompt = f"""You are the harness summariser. The goal was:
+{goal}
+
+The specialists produced:
+{body}
+
+Write the final deliverable for the user. Keep concrete results (files changed,
+commands run, test outcomes, citations). Do not invent anything that is not in
+the work above; if a step failed, say so plainly. Use Markdown headings only
+when they help."""
+        try:
+            response = self.client.chat(
+                [
+                    {
+                        "role": "system",
+                        "content": "You summarise verified work. You never add "
+                        "claims the work does not support.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+            )
+            text = response.text.strip()
+        except Exception as exc:
+            return f"{usable[-1].answer}\n\n(Synthesis unavailable: {type(exc).__name__})"
+        return text or usable[-1].answer
+
+    def _final_report(
+        self, goal: str, intent: str, answer: str, tests_check: Check | None
+    ) -> VerificationReport:
+        checks = list(verify_answer(answer).checks)
+        if tests_check is not None:
+            checks.append(tests_check)
+        checks.append(
+            check_test_claims(
+                answer, None if tests_check is None else tests_check.ok
+            )
+        )
+        checks.append(check_absence_claims(answer, self.codebase, goal))
+        checks.append(check_goal_grounding(answer, self.codebase, goal))
+        checks.append(check_code_symbols(answer, self.codebase))
+        plan = plan_answer(goal, intent=intent)
+        completeness = answer_issues(answer, plan)
+        checks.append(
+            Check(
+                "completeness",
+                not completeness,
+                "; ".join(completeness) if completeness else "answer covers the request",
+            )
+        )
+        if self._source_count and intent == "research":
+            checks.append(check_citations(answer, self._source_count))
+        return VerificationReport(tuple(checks))
+
+    def _repair_answer(self, goal: str, answer: str, failure: str) -> str:
+        """One rewrite after a failed final check; never a silent pass."""
+        prompt = f"""The task was:
+{goal}
+
+Your final answer failed these checks:
+{failure}
+
+Answer:
+{answer}
+
+Rewrite the final deliverable so it passes them. Remove any claim about test
+results that were not actually run, close every code fence, and make each
+python block valid standalone Python (or label it as text). Use only project
+symbols and call signatures that actually exist in the workspace; do not invent
+arguments or APIs. Keep the verified content and do not add new claims."""
+        try:
+            response = self.client.chat(
+                [
+                    {
+                        "role": "system",
+                        "content": "You repair final reports. You never claim "
+                        "work that the checks show was not done.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+            )
+        except Exception:
+            return answer
+        return response.text.strip() or answer
+
+    # -- run -----------------------------------------------------------
+
+    def run(self, goal: str, *, run_id: str | None = None) -> HarnessResult:
+        if not isinstance(goal, str) or not goal.strip():
+            raise ValueError("goal must be a non-empty string")
+        started = time.perf_counter()
+        run_id = run_id or uuid.uuid4().hex
+        task = self.tasks.create(
+            goal,
+            task_id=run_id,
+            budget={
+                "max_steps": self.config.max_steps,
+                "max_replans": self.config.max_replans,
+                "context_tokens": self.config.context_tokens,
+                "max_tokens": self.config.max_tokens,
+            },
+        )
+        metrics = Metrics()
+        intent = classify(goal)
+        plan = self.orchestrator.plan(goal)
+        self.tasks.transition(task.task_id, CLASSIFIED, detail=f"intent={plan.intent}")
+        self.tasks.transition(
+            task.task_id,
+            PLANNED,
+            plan=plan.as_dicts(),
+            checkpoint={"plan": plan.as_dicts()},
+            detail=f"steps={len(plan.steps)}",
+        )
+        self._emit(
+            "plan",
+            task_id=task.task_id,
+            intent=plan.intent,
+            confidence=intent.confidence,
+            complexity=plan.complexity,
+            steps=plan.as_dicts(),
+        )
+        research: ResearchReport | None = None
+        errors: list[str] = []
+
+        if self.tracer is not None:
+            self.tracer.event(
+                "run_start",
+                run_id=run_id,
+                goal=goal,
+                intent=plan.intent,
+                complexity=plan.complexity,
+            )
+
+        if plan.intent == "research" and self.research_pipeline is not None:
+            with metrics.timer("retrieval"):
+                research = self.research_pipeline.run(goal)
+            errors.extend(research.errors)
+            self._source_count = len(research.sources)
+        else:
+            self._source_count = 0
+
+        self.tasks.transition(task.task_id, CONTEXT_BUILDING)
+        self.tasks.transition(task.task_id, READY)
+        self.tasks.transition(task.task_id, EXECUTING)
+        outcomes: list[StepOutcome] = []
+        context_refs: set[str] = set()
+        replans = 0
+        blocked = False
+        queue = list(plan.steps)
+        position = 0
+        tests_check: Check | None = None
+
+        while position < len(queue):
+            step = queue[position]
+            position += 1
+            specialist = for_agent(step.agent)
+            with metrics.timer("context"):
+                package = self._step_context(step, goal, plan.intent, research)
+            metrics.add("context_tokens", package.tokens)
+            metrics.add("context_items", len(package.items))
+            metrics.add("context_dropped", package.dropped)
+            metrics.add("context_conflicts", len(package.conflicts))
+            context_refs.update(package.references)
+            try:
+                outcome = self.runner.run(
+                    specialist=specialist,
+                    step=step,
+                    goal=goal,
+                    plan=plan,
+                    context=package.text,
+                )
+            except BaseException as exc:
+                # The task must not stay "executing" when the model call dies;
+                # recovery from a crash is still available via --recover.
+                try:
+                    self.tasks.transition(
+                        task.task_id,
+                        FAILED,
+                        error=f"execution error: {exc}"[:1000],
+                    )
+                except Exception:
+                    pass
+                raise
+            verification = self._verify_step(step, outcome)
+            outcome = StepOutcome(
+                step=outcome.step,
+                answer=outcome.answer,
+                ok=outcome.ok and verification.ok,
+                tools=outcome.tools,
+                failure=outcome.failure or verification.summary(),
+                verification=verification,
+                tokens=outcome.tokens,
+                context_tokens=package.tokens,
+            )
+            outcomes.append(outcome)
+            self._emit(
+                "step",
+                index=step.index,
+                title=step.title,
+                agent=step.agent,
+                ok=outcome.ok,
+                tools=list(outcome.tools),
+                failure=outcome.failure,
+                context_tokens=package.tokens,
+                context_items=len(package.items),
+                context_dropped=package.dropped,
+                context_conflicts=list(package.conflicts),
+            )
+            for check in verification.checks:
+                if check.name == "tests":
+                    tests_check = check
+
+            if not outcome.ok:
+                errors.append(f"{step.title}: {outcome.failure}")
+                if step.verify == "tests":
+                    tests_check = Check("tests", False, outcome.failure)
+                corrective = self.orchestrator.replan(
+                    plan, step, outcome.failure, attempt=replans + 1
+                )
+                if corrective is None:
+                    blocked = True
+                    break
+                replans += 1
+                self._emit(
+                    "replan",
+                    after=step.title,
+                    title=corrective.title,
+                    agent=corrective.agent,
+                    attempt=replans,
+                )
+                # ``replan`` already inserted the corrective step into the
+                # plan, so follow that list instead of duplicating the insert.
+                queue = plan.steps
+                position = queue.index(corrective) + 1
+                continue
+            step.status = "done"
+            self.memory.save_working(
+                run_id,
+                position,
+                {
+                    "step": step.title,
+                    "status": "done",
+                    "answer": outcome.answer[:500],
+                },
+            )
+            self.tasks.save_checkpoint(
+                task.task_id,
+                {
+                    "step": step.title,
+                    "index": step.index,
+                    "status": "done",
+                    "tools": list(outcome.tools),
+                },
+            )
+            if self.tracer is not None:
+                self.tracer.event(
+                    "step",
+                    run_id=run_id,
+                    step=step.title,
+                    agent=step.agent,
+                    ok=True,
+                    tools=list(outcome.tools),
+                )
+
+        self.tasks.transition(
+            task.task_id, VALIDATING, context_refs=sorted(context_refs)
+        )
+        with metrics.timer("synthesis"):
+            answer = self._synthesise(goal, outcomes)
+        with metrics.timer("validation"):
+            verification = self._final_report(goal, plan.intent, answer, tests_check)
+        decision = quality_gate(
+            verification,
+            retries_remaining=1 if self.config.synthesise and answer else 0,
+        )
+        if decision.retry:
+            repaired = self._repair_answer(
+                goal, answer, verification.summary()
+            )
+            if repaired and repaired != answer:
+                candidate = self._final_report(
+                    goal, plan.intent, repaired, tests_check
+                )
+                if len(candidate.failures) < len(verification.failures):
+                    answer, verification = repaired, candidate
+                    if self.tracer is not None:
+                        self.tracer.event(
+                            "answer_repaired", run_id=run_id, ok=verification.ok
+                        )
+        if not verification.ok:
+            errors.extend(f"final: {check.detail}" for check in verification.failures)
+
+        plan_followed = replans == 0 and all(
+            step.status == "done" for step in queue
+        )
+        # An earlier failed attempt is fine when a corrective step recovered
+        # it; only an unrecovered failure blocks completion.
+        completed = bool(answer.strip()) and verification.ok and not blocked
+        citations_verified = None
+        if self._source_count and plan.intent == "research":
+            citations_verified = verification.ok
+        evaluation = assess(
+            completed=completed,
+            plan_followed=plan_followed,
+            tool_calls=self.registry.calls,
+            tool_failures=self.registry.failures,
+            replans=replans,
+            tests_passed=None if tests_check is None else tests_check.ok,
+            citations_verified=citations_verified,
+            errors=errors,
+        )
+
+        duration_ms = (time.perf_counter() - started) * 1000.0
+        tokens = sum(outcome.tokens for outcome in outcomes)
+        metrics.add("model_tokens", tokens)
+        metrics.add("tool_calls", self.registry.calls)
+        metrics.add("tool_failures", self.registry.failures)
+        metrics.add("replans", replans)
+        metrics.set("duration_ms", duration_ms)
+        metrics.set("context_tokens_total", sum(o.context_tokens for o in outcomes))
+        episode_id = run_id
+        self.memory.record_episode(
+            episode_id,
+            goal=goal,
+            intent=plan.intent,
+            plan=plan.as_dicts(),
+            outcome=answer[:1000],
+            success=completed,
+            tokens=tokens,
+            duration_ms=duration_ms,
+        )
+        self.memory.record_evaluation(episode_id, evaluation.as_dict())
+        self.telemetry.save(episode_id, metrics.as_dict())
+        self.tasks.finish(
+            task.task_id,
+            success=completed,
+            result=answer[:4000],
+            error="" if completed else "; ".join(errors)[:1000],
+        )
+        if completed:
+            name = f"{plan.intent} procedure"
+            self.memory.learn_procedure(
+                name, plan.intent, [step.title for step in plan.steps]
+            )
+            self.memory.note_procedure(name, success=True)
+        else:
+            self.memory.note_procedure(f"{plan.intent} procedure", success=False)
+        self.memory.clear_working(run_id)
+
+        if self.tracer is not None:
+            self.tracer.event(
+                "run_end",
+                run_id=run_id,
+                completed=completed,
+                duration_ms=duration_ms,
+                tools=self.registry.stats,
+            )
+
+        return HarnessResult(
+            goal=goal,
+            intent=plan.intent,
+            complexity=plan.complexity,
+            plan=plan,
+            steps=tuple(outcomes),
+            answer=answer,
+            verification=verification,
+            evaluation=evaluation,
+            episode_id=episode_id,
+            research=research,
+            tokens=tokens,
+            duration_ms=duration_ms,
+            task_id=task.task_id,
+            context_tokens=sum(o.context_tokens for o in outcomes),
+            metrics=metrics.as_dict(),
+        )
+
+
+def _research_pipeline(online: bool) -> ResearchPipeline | None:
+    if not online:
+        return None
+    return ResearchPipeline(
+        [WikipediaProvider(), ArxivProvider(), SemanticScholarProvider()]
+    )
+
+
+def format_result(result: HarnessResult, *, show_plan: bool = True) -> str:
+    lines: list[str] = []
+    if show_plan:
+        lines.append(format_plan(result.plan))
+        lines.append("")
+        lines.append("Steps:")
+        for outcome in result.steps:
+            mark = "ok" if outcome.ok else "FAILED"
+            lines.append(
+                f"- [{mark}] {outcome.step.title} ({outcome.step.agent}) "
+                f"tools: {', '.join(outcome.tools) if outcome.tools else 'none'}"
+            )
+            if not outcome.ok and outcome.failure:
+                lines.append(f"  {outcome.failure[:300]}")
+        lines.append("")
+    lines.append("Answer:")
+    lines.append(result.answer or "(no answer)")
+    lines.append("")
+    lines.append(
+        f"Task: {result.task_id or '?'} | context tokens: {result.context_tokens}"
+    )
+    lines.append("Verification: " + result.verification.summary())
+    lines.append(
+        f"Evaluation: completed={result.evaluation.task_completed} "
+        f"plan_followed={result.evaluation.plan_followed} "
+        f"tests={result.evaluation.tests_passed} "
+        f"episode={result.episode_id}"
+    )
+    if result.evaluation.improvement_opportunities:
+        lines.append("Next time:")
+        lines.extend(f"- {item}" for item in result.evaluation.improvement_opportunities)
+    return "\n".join(lines)
+
+
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m agent.harness",
+        description="Plan, execute and verify one task with specialist workflows.",
+    )
+    parser.add_argument("goal", nargs="?", help="what to do")
+    parser.add_argument("--root", default=".", help="workspace root (default: .)")
+    parser.add_argument(
+        "--db", default=DEFAULT_MEMORY_DB, help="memory database (default: state/harness.sqlite3)"
+    )
+    parser.add_argument("--base-url", default=None, help="model server URL")
+    parser.add_argument("--model", default=None, help="model name advertised by the server")
+    parser.add_argument("--max-steps", type=int, default=8, help="model turns per step")
+    parser.add_argument(
+        "--context-tokens", type=int, default=4000,
+        help="token budget for retrieved context (default: 4000)",
+    )
+    parser.add_argument("--max-replans", type=int, default=1, help="corrective steps per run")
+    parser.add_argument("--no-tests", action="store_true", help="do not run the test suite")
+    parser.add_argument("--no-synthesis", action="store_true", help="use the last step as the answer")
+    parser.add_argument("--plan-only", action="store_true", help="print the plan; no model call")
+    parser.add_argument("--read-only", action="store_true", help="forbid writes and mutating tools")
+    parser.add_argument("--online", action="store_true", help="let the research pipeline use the web")
+    parser.add_argument("--trace", default=None, help="write JSONL events to this path")
+    parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    parser.add_argument("--status", action="store_true", help="show recent runs and exit")
+    parser.add_argument("--tasks", action="store_true", help="show persistent tasks and exit")
+    parser.add_argument(
+        "--recover", action="store_true",
+        help="mark tasks left running by an earlier process as interrupted",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    if args.recover or args.tasks:
+        tasks = TaskManager(args.db)
+        if args.recover:
+            recovered = tasks.recover()
+            print(f"recovered {len(recovered)} interrupted task(s)")
+        for task in tasks.recent(limit=20):
+            print(
+                f"{task.created_at} {task.status:12} {task.task_id[:10]} "
+                f"v{task.version} {task.goal[:70]}"
+            )
+        return 0
+    if args.status:
+        memory = MemoryStore(args.db)
+        for episode in memory.recent_episodes(limit=10):
+            evaluation = memory.evaluation(episode.episode_id) or {}
+            print(
+                f"{episode.created_at} {episode.intent:13} "
+                f"{'ok' if episode.success else 'failed':6} "
+                f"{episode.goal[:70]}"
+            )
+            if evaluation:
+                print(
+                    "  " + " ".join(
+                        f"{key}={value}"
+                        for key, value in evaluation.items()
+                        if key in ("task_completed", "plan_followed", "tests_passed")
+                    )
+                )
+        return 0
+    if not args.goal:
+        print("error: a goal is required", file=sys.stderr)
+        return 2
+    if args.plan_only:
+        plan = Orchestrator(max_replans=args.max_replans).plan(args.goal)
+        print(format_plan(plan))
+        return 0
+
+    memory = MemoryStore(args.db)
+    policy = Policy(read_only=args.read_only) if args.read_only else None
+    workspace = Workspace(args.root, policy=policy)
+    tracer = Tracer(args.trace) if args.trace else None
+    client_kwargs = {}
+    if args.base_url:
+        client_kwargs["base_url"] = args.base_url
+    if args.model:
+        client_kwargs["model"] = args.model
+    client = LocalLLMClient(**client_kwargs)
+    config = HarnessConfig(
+        max_steps=args.max_steps,
+        max_replans=args.max_replans,
+        context_tokens=args.context_tokens,
+        synthesise=not args.no_synthesis,
+        run_tests=not args.no_tests,
+    )
+    harness = Harness(
+        client,
+        workspace,
+        memory=memory,
+        tracer=tracer,
+        config=config,
+        research=_research_pipeline(args.online),
+    )
+    try:
+        result = harness.run(args.goal)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "goal": result.goal,
+                    "intent": result.intent,
+                    "complexity": result.complexity,
+                    "episode": result.episode_id,
+                    "task_id": result.task_id,
+                    "context_tokens": result.context_tokens,
+                    "metrics": result.metrics or {},
+                    "answer": result.answer,
+                    "steps": [
+                        {
+                            "title": outcome.step.title,
+                            "agent": outcome.step.agent,
+                            "ok": outcome.ok,
+                            "tools": list(outcome.tools),
+                            "failure": outcome.failure,
+                        }
+                        for outcome in result.steps
+                    ],
+                    "verification": [
+                        {"name": check.name, "ok": check.ok, "detail": check.detail}
+                        for check in result.verification.checks
+                    ],
+                    "evaluation": result.evaluation.as_dict(),
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(format_result(result))
+    return 0 if result.completed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
