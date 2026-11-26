@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from agent.migrations import SchemaTooNew, migrate, schema_version
-from agent.session_store import SessionStore
+from agent.session_store import SCHEMA_VERSION, SessionStore
 from agent.task_store import TaskStore
 
 
@@ -105,8 +105,11 @@ class StoreSchemaTests(unittest.TestCase):
 
             connection = sqlite3.connect(path)
             try:
-                self.assertEqual(schema_version(connection), 1)
-                connection.execute("PRAGMA user_version = 2")
+                self.assertEqual(schema_version(connection), SCHEMA_VERSION)
+                # One step beyond this build must be refused, not half-read.
+                connection.execute(
+                    f"PRAGMA user_version = {SCHEMA_VERSION + 1}"
+                )
                 connection.commit()
             finally:
                 connection.close()

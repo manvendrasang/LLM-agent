@@ -130,6 +130,66 @@ class SessionStoreTests(unittest.TestCase):
         store.append_message("old", "user", "still works")
         self.assertEqual(len(store.messages("old")), 1)
 
+    def test_existing_chats_gain_a_saved_context_on_migration(self):
+        legacy_path = Path(self.temp_dir.name) / "chats.sqlite3"
+        legacy = sqlite3.connect(legacy_path)
+        legacy.execute("""
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                title TEXT,
+                system_prompt TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                summarised_until INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        legacy.execute("""
+            CREATE TABLE messages (
+                message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                token_count INTEGER
+            )
+        """)
+        legacy.execute("""
+            CREATE TABLE contexts (
+                context_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                message_count INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        legacy.execute(
+            "INSERT INTO sessions VALUES "
+            "('chat', NULL, 'sys', '', 0, 'a', 'b')"
+        )
+        legacy.execute(
+            "INSERT INTO messages (session_id, role, content, created_at) "
+            "VALUES ('chat', 'user', 'first question', 'a')"
+        )
+        legacy.execute(
+            "INSERT INTO messages (session_id, role, content, created_at) "
+            "VALUES ('chat', 'assistant', 'answer', 'b')"
+        )
+        legacy.commit()
+        legacy.close()
+
+        store = SessionStore(legacy_path)
+        contexts = store.saved_contexts()
+
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].title, "first question")
+        self.assertEqual(contexts[0].message_count, 2)
+        restored = store.restore_context(contexts[0].context_id)
+        self.assertEqual(
+            [message.content for message in store.messages(restored.session_id)],
+            ["first question", "answer"],
+        )
+
     def test_set_summary_stores_the_watermark(self):
         session = self.store.create_session()
         updated = self.store.set_summary(

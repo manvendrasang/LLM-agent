@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ from agent.migrations import migrate
 
 ROLES = {"system", "user", "assistant"}
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 
 def _create_sessions(db) -> None:
@@ -53,7 +54,101 @@ def _create_sessions(db) -> None:
     """)
 
 
-MIGRATIONS = (_create_sessions,)
+def _create_memory_and_contexts(db) -> None:
+    """Step 1: shared memory notes and saved chat contexts.
+
+    A memory note belongs to the database, not to a session: it is injected
+    into every chat. A saved context is a snapshot of one chat, refreshed after
+    every completed turn and kept when the chat is deleted, so history is never
+    lost silently and wiping it is a separate, explicit choice.
+    """
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS memories (
+            memory_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS contexts (
+            context_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            message_count INTEGER NOT NULL,
+            payload TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+
+def _link_contexts_to_sessions(db) -> None:
+    """Step 2: one saved context per chat, so a turn refreshes it in place."""
+    columns = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(contexts)").fetchall()
+    }
+    if "session_id" not in columns:
+        db.execute("ALTER TABLE contexts ADD COLUMN session_id TEXT")
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_contexts_session "
+        "ON contexts(session_id)"
+    )
+    # Chats written before this step get a snapshot now, so the panel counts
+    # them without waiting for another turn.
+    for session in db.execute("SELECT * FROM sessions").fetchall():
+        if db.execute(
+            "SELECT 1 FROM contexts WHERE session_id = ?",
+            (session["session_id"],),
+        ).fetchone():
+            continue
+        messages = db.execute(
+            "SELECT role, content, token_count FROM messages "
+            "WHERE session_id = ? ORDER BY message_id",
+            (session["session_id"],),
+        ).fetchall()
+        if not messages:
+            continue
+        opening = next(
+            (
+                row["content"].strip().splitlines()[0][:80]
+                for row in messages
+                if row["role"] == "user" and row["content"].strip()
+            ),
+            "empty chat",
+        )
+        payload = json.dumps(
+            {
+                "system_prompt": session["system_prompt"],
+                "summary": session["summary"],
+                "messages": [
+                    {
+                        "role": row["role"],
+                        "content": row["content"],
+                        "token_count": row["token_count"],
+                    }
+                    for row in messages
+                ],
+            },
+            ensure_ascii=False,
+        )
+        db.execute(
+            """
+            INSERT INTO contexts (
+                context_id, title, message_count, payload, created_at,
+                session_id
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uuid.uuid4().hex,
+                session["title"] or opening,
+                len(messages),
+                payload,
+                utc_now(),
+                session["session_id"],
+            ),
+        )
+
+
+MIGRATIONS = (_create_sessions, _create_memory_and_contexts, _link_contexts_to_sessions)
 
 
 @dataclass(frozen=True)
@@ -75,6 +170,21 @@ class Message:
     content: str
     created_at: str
     token_count: int | None
+
+
+@dataclass(frozen=True)
+class Memory:
+    memory_id: int
+    content: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class SavedContext:
+    context_id: str
+    title: str
+    message_count: int
+    created_at: str
 
 
 class SessionStore:
@@ -146,6 +256,24 @@ class SessionStore:
             # Cannot happen after the INSERT above; fail loudly rather than
             # return None (an assert would vanish under python -O).
             raise RuntimeError(f"session {session_id} vanished after insert")
+        return session
+
+    def set_system_prompt(self, session_id: str, system_prompt: str) -> Session:
+        """Replace the prompt a chat answers under, without touching messages."""
+        if not isinstance(system_prompt, str):
+            raise ValueError("system_prompt must be a string")
+
+        with self._connection() as db:
+            cursor = db.execute(
+                "UPDATE sessions SET system_prompt = ? WHERE session_id = ?",
+                (system_prompt, session_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"Session not found: {session_id}")
+
+        session = self.get_session(session_id)
+        if session is None:
+            raise RuntimeError(f"session {session_id} vanished after update")
         return session
 
     def get_session(self, session_id: str) -> Session | None:
@@ -299,3 +427,215 @@ class SessionStore:
             )
             if cursor.rowcount != 1:
                 raise KeyError(f"Message not found: {message_id}")
+
+    # -- shared memory --------------------------------------------------
+
+    def add_memory(self, content: str) -> Memory:
+        """Store a note that every chat receives in its system block."""
+        if not isinstance(content, str):
+            raise ValueError("content must be a string")
+        text = content.strip()
+        if not text:
+            raise ValueError("content must not be empty")
+
+        now = utc_now()
+        with self._connection() as db:
+            cursor = db.execute(
+                "INSERT INTO memories (content, created_at) VALUES (?, ?)",
+                (text, now),
+            )
+            memory_id = int(cursor.lastrowid)
+        return Memory(memory_id=memory_id, content=text, created_at=now)
+
+    def list_memories(self) -> list[Memory]:
+        """Newest first: the panel shows recent notes at the top."""
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT * FROM memories ORDER BY memory_id DESC"
+            ).fetchall()
+        return [
+            Memory(
+                memory_id=row["memory_id"],
+                content=row["content"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    def delete_memory(self, memory_id: int) -> None:
+        if isinstance(memory_id, bool) or not isinstance(memory_id, int):
+            raise ValueError("memory_id must be an integer")
+        with self._connection() as db:
+            cursor = db.execute(
+                "DELETE FROM memories WHERE memory_id = ?", (memory_id,)
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"Memory not found: {memory_id}")
+
+    # -- deleting a chat ------------------------------------------------
+
+    def save_context(self, session_id: str) -> str:
+        """Snapshot a chat into ``contexts``, refreshing its existing row.
+
+        Called after every completed turn (and before a chat is deleted), so
+        "Saved contexts" always mirrors the chats that exist. The payload is a
+        plain copy — editing or deleting the live chat never mutates it.
+        """
+        session = self.get_session(session_id)
+        if session is None:
+            raise KeyError(f"Session not found: {session_id}")
+
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT role, content, token_count FROM messages "
+                "WHERE session_id = ? ORDER BY message_id",
+                (session_id,),
+            ).fetchall()
+            opening = next(
+                (
+                    row["content"].strip().splitlines()[0][:80]
+                    for row in rows
+                    if row["role"] == "user" and row["content"].strip()
+                ),
+                "empty chat",
+            )
+            title = session.title or opening
+            payload = json.dumps(
+                {
+                    "system_prompt": session.system_prompt,
+                    "summary": session.summary,
+                    "messages": [
+                        {
+                            "role": row["role"],
+                            "content": row["content"],
+                            "token_count": row["token_count"],
+                        }
+                        for row in rows
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            existing = db.execute(
+                "SELECT context_id FROM contexts WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if existing is not None:
+                context_id = existing["context_id"]
+                db.execute(
+                    "UPDATE contexts SET title = ?, message_count = ?, "
+                    "payload = ? WHERE context_id = ?",
+                    (title, len(rows), payload, context_id),
+                )
+            else:
+                context_id = uuid.uuid4().hex
+                db.execute(
+                    """
+                    INSERT INTO contexts (
+                        context_id, title, message_count, payload,
+                        created_at, session_id
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        context_id,
+                        title,
+                        len(rows),
+                        payload,
+                        utc_now(),
+                        session_id,
+                    ),
+                )
+        return context_id
+
+    def delete_session(
+        self, session_id: str, *, keep_context: bool = False
+    ) -> str | None:
+        """Delete a chat, keeping or removing its saved context snapshot.
+
+        Returns the saved context id when ``keep_context`` is set. The whole
+        session row goes either way: an orphaned summary with no messages is
+        not a chat anyone can resume. Keeping the context leaves the snapshot
+        in place (refreshed first), from where it can be restored into a new
+        chat; wiping deletes it along with the messages and summary.
+        """
+        if self.get_session(session_id) is None:
+            raise KeyError(f"Session not found: {session_id}")
+
+        context_id = self.save_context(session_id) if keep_context else None
+        with self._connection() as db:
+            if context_id is None:
+                db.execute(
+                    "DELETE FROM contexts WHERE session_id = ?", (session_id,)
+                )
+            db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+        return context_id
+
+    def saved_contexts(self) -> list[SavedContext]:
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT * FROM contexts ORDER BY created_at DESC, context_id"
+            ).fetchall()
+        return [
+            SavedContext(
+                context_id=row["context_id"],
+                title=row["title"],
+                message_count=row["message_count"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    def restore_context(self, context_id: str) -> Session:
+        """Recreate a chat from a saved context and return the new session."""
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT * FROM contexts WHERE context_id = ?", (context_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Context not found: {context_id}")
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"saved context {context_id} is unreadable") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"saved context {context_id} is unreadable")
+
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            messages = []
+        session = self.create_session(
+            payload.get("system_prompt") or "", title=row["title"]
+        )
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            content = message.get("content")
+            if role not in ROLES or not isinstance(content, str):
+                continue
+            tokens = message.get("token_count")
+            self.append_message(
+                session.session_id,
+                role,
+                content,
+                token_count=tokens if isinstance(tokens, int) else None,
+            )
+        summary = payload.get("summary")
+        if isinstance(summary, str) and summary:
+            self.set_summary(session.session_id, summary)
+        # The restored chat adopts the snapshot, so later turns refresh this
+        # row instead of filing a second copy of the same conversation.
+        with self._connection() as db:
+            db.execute(
+                "UPDATE contexts SET session_id = ? WHERE context_id = ?",
+                (session.session_id, context_id),
+            )
+        return session
+
+    def delete_saved_context(self, context_id: str) -> None:
+        with self._connection() as db:
+            cursor = db.execute(
+                "DELETE FROM contexts WHERE context_id = ?", (context_id,)
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"Context not found: {context_id}")
