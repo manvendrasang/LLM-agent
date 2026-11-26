@@ -7,6 +7,9 @@ persistent task records with resumable checkpoints.
 Status: the client, the task store and a step runner are implemented and tested.
 A task in the store can be sent to the model as a sequence of steps, with a
 checkpoint saved after each one so an interrupted run resumes where it stopped.
+`agent/harness/` adds a planner/verifier around the same client: it routes a
+task to a specialist, gives it only the tools that role may use, checks the
+result mechanically and records the outcome in SQLite.
 
 ## Layout
 
@@ -17,6 +20,9 @@ checkpoint saved after each one so an interrupted run resumes where it stopped.
 | `agent/runner.py` | `TaskRunner`: drives a stored task through model calls, checkpointing every step |
 | `agent/chat.py` | `ChatSession`: streaming chat turns with a budgeted context window and per-turn timings |
 | `agent/session_store.py` | `SessionStore`: `sessions` and `messages` tables for chat history |
+| `agent/documents.py` | Text extraction for PDF, Word, ODF, EPUB, RTF, spreadsheets and plain text |
+| `agent/webapp.py` | Browser UI for `ChatSession` and the harness: loopback `http.server`, JSON + SSE API |
+| `agent/web/` | The page itself: one HTML file, one stylesheet, one vanilla-JS script |
 | `agent/db.py` | Shared SQLite connection/transaction helpers |
 | `agent/tools.py` | `Workspace`: read/write/search/list and an allowlisted `run_command`, confined to one root |
 | `agent/repo_index.py` | `build`/`search`: chunked SQLite index, BM25 ranking, symbol lookup, relevance gate |
@@ -28,8 +34,9 @@ checkpoint saved after each one so an interrupted run resumes where it stopped.
 | `agent/security.py` | `Policy` (read-only, write globs, command scope), `AuditLog`, approval gate |
 | `agent/migrations.py` | `PRAGMA user_version` schema versions for the SQLite files |
 | `agent/trace.py` | JSONL run traces and a p50/p95 summary |
+| `agent/harness/` | Modular harness: task lifecycle, context planner, knowledge index, specialists, tool registry, memory, validation, telemetry, research |
 | `attic/` | Written in an earlier pass, tested then, not called by anything here (see `attic/README.md`) |
-| `tests/` | `unittest` suite (290 tests, no network or model) |
+| `tests/` | `unittest` suite (417 tests, no network or model) |
 | `.github/workflows/ci.yml` | Offline CI: `make test` and `make eval-offline` |
 | `models/gguf/` | Local GGUF weights (gitignored) |
 | `logs/` | Baseline captures: hardware, llama.cpp build, throughput |
@@ -55,7 +62,28 @@ PyTorch, used only for `first.ipynb`. It is not needed by `agent/` or the tests:
 cuda/bin/python -m jupyter notebook first.ipynb
 ```
 
-## Start the inference server
+## Run it
+
+One command starts the inference server and the web app:
+
+```bash
+make ui                      # or: python3 -m agent.webapp
+# open http://127.0.0.1:8765/
+```
+
+It loads `models/gguf/qwen2.5-coder-3b-instruct-q4_k_m.gguf` with the settings
+below, waits until `/v1/models` answers, then serves the browser UI — no second
+terminal, no guessing which port is which. `Ctrl+C` stops the UI and the
+`llama-server` it started. A server already answering on the model URL is
+reused and left running. `--no-model`, `--base-url`, `--model-path`,
+`--model-port`, `--model-gpu-layers` and `--context-tokens` cover the rest; the
+[Web UI](#web-ui) section lists every flag.
+
+### Start the inference server yourself (`--no-model`)
+
+The launcher is a convenience, not a requirement. The terminal clients
+(`python3 -m agent.chat`, `python3 -m agent.agent_loop`) and `make eval-live`
+never start a server themselves, and the web app can use one you manage:
 
 ```bash
 llama-server \
@@ -68,17 +96,11 @@ llama-server \
   --parallel 1
 ```
 
-- **`--port 8080` matters.** This llama.cpp build defaults to port 9931, while
-  `LocalLLMClient` defaults to `http://127.0.0.1:8080`. Either pass `--port 8080`
-  as above or point the client somewhere else with `LLM_BASE_URL`.
-- `--n-gpu-layers 99` offloads everything to the GPU. On a 4 GB card use `0` for
-  CPU-only, or a smaller number to partially offload.
-- `--ctx-size 8192 --parallel 1` gives one 8K-token conversation instead of four
-  4K slots; the default split divides context across slots, which caps every
-  single-user request at 4096 tokens. The model was trained at 32K, so 8K is well
-  inside its range. Measured with this model: ~2.3 GB of the 4 GB VRAM.
-- `--alias` sets the model ID reported by `/v1/models`; the client otherwise
-  accepts whatever the server reports.
+Leave that running in its own terminal, then in a second one:
+
+```bash
+python3 -m agent.webapp --no-model     # or agent.chat / agent.agent_loop
+```
 
 Check that it is up before running anything:
 
@@ -86,7 +108,21 @@ Check that it is up before running anything:
 curl -s http://127.0.0.1:8080/v1/models
 ```
 
-Leave the server running in its own terminal; stop it with `Ctrl+C`.
+These are the settings `make ui` passes to the server it starts, so they explain
+both paths:
+
+- **`--port 8080` matters.** This llama.cpp build defaults to port 9931, while
+  `LocalLLMClient` defaults to `http://127.0.0.1:8080`. Either pass `--port 8080`
+  as above or point the client somewhere else with `--base-url` / `LLM_BASE_URL`.
+- `--n-gpu-layers 99` offloads everything to the GPU. On a 4 GB card use `0` for
+  CPU-only, or a smaller number to partially offload (`--model-gpu-layers`).
+- `--ctx-size 8192 --parallel 1` gives one 8K-token conversation instead of four
+  4K slots; the default split divides context across slots, which caps every
+  single-user request at 4096 tokens. The model was trained at 32K, so 8K is well
+  inside its range. Measured with this model: ~2.3 GB of the 4 GB VRAM. Keep
+  `--context-tokens` equal to this value.
+- `--alias` sets the model ID reported by `/v1/models`; the client otherwise
+  accepts whatever the server reports.
 
 Measured on an RTX 3050 (4 GB) with this model, build 11429: ~770 prompt t/s and
 **67.3 generation t/s**. See `logs/` for the full captures.
@@ -215,7 +251,7 @@ chat = ChatSession(
     client,
     system_prompt="You are a concise Python assistant.",
     context_tokens=8192,   # must match llama-server --ctx-size
-    max_tokens=512,        # reserved for the reply
+    max_tokens=1024,       # reserved for the reply; 512 truncated detailed answers
 )
 
 result = chat.send("How do I reverse a list in place?")
@@ -233,6 +269,16 @@ generation_ms=3104.5 python_ms=25.6 total_ms=3520.3 prompt_tokens=1485 completio
 - **Budget**: `context_tokens - max_tokens` is spent on the system prompt, the
   summary and the newest turns, in that order. Older turns are dropped rather
   than truncated mid-message.
+- **Complete answers**: before a chat turn, `agent/harness/answers.py` classifies
+  the request, counts its parts and adds explicit completeness requirements to
+  the system block (minimum coverage, sections, and code when the request asks
+  for it). The draft is checked, and one expansion pass is made when it is too
+  short or misses a requested kind of evidence. The same pass checks every
+  `python` block's imports, calls and returned-object attributes against the
+  workspace `CodebaseMap`, so chat cannot present a fabricated project API as
+  if it existed. Detailed turns are buffered so the expansion replaces the
+  draft before it is shown; simple turns still stream token by token.
+  `--no-answer-plan` disables this in the CLI.
 - **Real token counts**: `ChatSession` asks the server for exact numbers —
   `count_tokens()` uses `/tokenize` and `count_prompt_tokens()` renders the chat
   template with `/apply-template` before counting. `send()` puts the new turn
@@ -293,7 +339,145 @@ Commands: `/help`, `/new`, `/session`, `/exit` (Ctrl+D also quits). Useful flags
 `--context-tokens` (must match `llama-server --ctx-size`), `--max-tokens`,
 `--temperature`, `--base-url`, `--model`, `--timeout`, `--no-stream`, `--list`,
 `--confidence-threshold`, `--repo-index`, `--retrieval-chars`,
-`--retrieval-limit`.
+`--retrieval-limit`, `--harness-db`, `--no-answer-plan`. Detailed requests are
+buffered until the completeness check and any expansion finish; simple turns
+still stream.
+
+### Web UI
+
+Starting it, reusing or skipping the model server (`--no-model`,
+`--base-url`), the flags and the settings the launcher passes are all in
+[Run it](#run-it). Two behaviours that section leaves out: if the server cannot
+start — no `llama-server` on `PATH`, or the GGUF file is missing — the app exits
+with code 2 and names the flag or install that fixes it, instead of binding a UI
+whose every turn would fail; and a non-loopback `--base-url` is used as-is and
+never started locally.
+
+`agent/webapp.py` serves one page and a small JSON/SSE API on loopback. It
+adds no dependency and no second code path: chat turns go through the same
+`ChatSession` and tasks through the same `agent.harness.Harness` as
+`python3 -m agent.harness`, so routing, tool allowlists, checks, replanning and
+memory behave exactly as in the terminal. Chats written in the browser are the
+ones `python3 -m agent.chat --session <id>` resumes, because both read
+`state/chat.sqlite3`.
+
+There are two modes in the topbar:
+
+- **Chat** — one session per conversation, with its own transcript, summary and
+  context budget. `+ New chat` starts an empty one; sending the first message
+  creates it. Each row in the sidebar opens that chat, `×` deletes it.
+- **Harness** — give a task and a repository root. The browser runs the same
+  planner/verifier as the CLI: the intent and plan appear first, each
+  specialist step is streamed with the tools it used and whether its check
+  passed, a failed check shows its corrective step, and the final answer is
+  followed by the evaluation badges (`completed`, tests, citations), token/time
+  cost and a collapsible list of every check. `Run the project's tests` and
+  `Fetch research sources` map to the CLI's default test step and `--online`.
+  Runs are recorded in `state/harness.sqlite3`, so `python3 -m agent.harness
+  --status` lists a browser run too; they are not chat sessions.
+
+Replies are rendered as the Markdown the model actually emits — headings,
+bold/italic, bullet and numbered lists (nested), pipe tables, quotes, rules and
+fenced code with its language tag — so a formatted answer reads as sections
+instead of raw `**`, `###` and `|` characters. A box drawing made of rulers and
+pipes, fenced or loose, is rebuilt as a graphical flowchart: each box becomes a
+card and boxes stacked down the page are joined by downward arrows. A row of
+boxes side by side is a decision, so it is drawn as a fork above the row and a
+merge below it rather than as a left-to-right chain; `+-----v-----+` tops are
+read as boxes an arrow enters. Forks and swimlanes are drawn only when
+connector rows (`|`, `v`) join the box rows, so a ruler table with a header row
+and equal columns stays monospaced and keeps its alignment. A swimlane is drawn
+as one column per role, from either a header row of role boxes with the same
+columns beneath it or labels written `Role: step`; lanes wrap inside the bubble
+instead of forcing a horizontal scroll that clipped the last lane's heading. Art that is not a clean set of boxes — free-form sketches,
+prose between boxes — stays monospaced and unwrapped. Model text is escaped
+before any tag is added, so a reply can never inject markup.
+
+The system prompt also hands the model a small box-and-arrow sketch and tells
+it to draw diagrams itself, because asked for a flowchart without that example
+this 3B recommends Visio instead of drawing one. A drawing turn is additionally
+sent with the assistant turn prefilled by the opening code fence: after a long
+prose answer the same model sometimes refused with "I'm a text-based assistant,
+I can't draw", and the prefill made all five measured attempts draw instead. The
+fence the model echoes is stripped, and the reply is stored as one fenced block. The prompt is read when the server starts and
+replaces the one a reopened chat was created with, so an existing
+conversation picks up a prompt fix on its next message. A turn that asks
+for a flowchart or diagram also carries a short drawing reminder, because
+once a chat holds an earlier reply that suggested Visio the model copies
+it even with the new prompt; the reminder is sent to the model, not saved
+in the transcript. A first answer is capped at 8 boxes; a request for more
+detail raises that turn's cap to 16 and the reminder says so, so a detailed
+answer adds the missing steps instead of squeezing them into the first cap.
+"Make it more detailed" on its own is treated as a diagram request when the
+reply above it was a drawing, and gets the larger cap too.
+
+**Shared memory** is a list of notes in the same database, injected into every
+chat's system block on every turn (counted against that turn's budget). Add a
+note in the sidebar panel and every chat, including ones already open, sees it
+on the next message; delete it and it stops being sent.
+
+**Saved contexts** mirror your chats: each chat is snapshotted there after every
+completed turn, so the panel counts conversations, not just archived ones.
+`Restore` recreates a chat from the newest snapshot; the restored chat adopts
+that snapshot, and later turns refresh it instead of filing a duplicate.
+
+**Documents** — the chat composer and the harness form both have *Attach* (up to
+five files, 8 MB each). PDF, Word (`.docx`, best-effort `.doc`), OpenDocument,
+EPUB, RTF, XLSX/PPTX, HTML and every plain-text or source format are extracted
+to text and attached to the user's own message for that turn, which is where a
+small model actually reads it (a document sent as a separate system message is
+ignored and answered with "I can't access files"). The text stays in the
+conversation, so follow-up questions work. PDFs use `pdftotext` when Poppler is
+installed and fall back to a built-in stream reader. Images and screenshots are
+refused: there is no OCR here.
+
+**Deleting a chat has two choices**:
+
+- *Delete chat, keep context* — the session row and its messages go; the saved
+  context snapshot stays under **Saved contexts**, from where `Restore`
+  recreates a chat with that transcript.
+- *Delete chat and context* — the saved snapshot goes too, along with the
+  messages, the summary and the session row. `×` on a saved context deletes
+  that context alone.
+
+Both choices remove the session row: an orphaned summary is not a chat anyone
+can resume, so "keep the chat" is not one of the options.
+
+- **Loopback is the security boundary.** `--host` only accepts
+  `127.0.0.1`/`localhost`/`::1`. There is no authentication because nothing
+  outside the machine can connect; write requests must be `application/json`
+  (DELETE takes none), and any request carrying another site's `Origin` header
+  is refused with 403, so a page you visit cannot drive the server through your
+  browser. Responses are `X-Frame-Options: DENY`, and model output is escaped
+  before rendering, so a reply cannot inject markup. The harness endpoint runs
+  tools in the root the browser names, under the same path and command
+  allowlist as the CLI, and only one run happens at a time (a second request
+  gets 409).
+- **Streaming**: chat replies arrive as `text/event-stream` `token` events, and
+  the `done` event carries the same timings the terminal prints (completion
+  tokens, tok/s, total ms, excerpts, dropped messages). Harness runs stream
+  `start`, `plan`, one `step` per specialist step, `replan` when a check fails,
+  then `done` with the answer, evaluation, checks and step summary. A failed
+  run arrives as an `error` event (after the chat turn is rolled back).
+- **Temperature defaults to 0.7 here**, unlike the chat CLI's 0.0. Greedy
+  decoding with this 3B loops on open-ended prose: a "list everything you know"
+  prompt at 0.0 repeated one list dozens of times, while `--repeat-penalty 1.1`
+  produced 68 distinct items out of 72 (measured, `logs/`). Pass
+  `--temperature 0` if you want determinism. Harness runs use their own 0.2 and
+  no seed.
+- Flags: `--db`, `--host`, `--port`, `--temperature`, `--max-tokens`
+  (default 1536; a detailed answer at 512 was cut off mid-code and one still
+  ended exactly at 1024), `--context-tokens`, `--system`, `--repo-index`,
+  `--root`, `--harness-db`, `--harness-max-steps` (at most 20),
+  `--harness-replans`, `--base-url`, `--model`, `--model-path` (GGUF the
+  built-in server loads), `--model-port` (8080), `--model-gpu-layers` (99; 0 is
+  CPU-only), `--no-model`, `--timeout`, `--verbose`.
+- `Harness(..., on_event=...)` is the only addition to the run: the hook receives
+  the same plan and step outcomes the result carries, so the streamed view and a
+  printed run cannot disagree. `tests/test_webapp.py` drives the HTTP surface
+  with scripted clients: SSE framing, persistence, error rollback, memory
+  injection, both delete choices, restore, harness plan/steps/replan/evaluation,
+  and the 404/409/415/403 refusals.
 
 ## Coding agent: tools and a loop
 
@@ -375,6 +559,150 @@ answered, and passed `--verify`: `steps=4 tools=3 completed=True`, exit 0. The
 same replay path was checked on a completed task, which returned its answer with
 the model never called (`total_ms=0`). `tests/test_agent_resume.py` covers the
 resume, the step budget carrying over, the replay and the error paths.
+
+## Harness: plan, tools, specialists, verification
+
+`agent/harness/` is the architecture for a small model that cannot hold a whole
+task: code owns routing, tool validation, checks and memory; the model owns one
+step at a time. It is stdlib-only and reuses `agent.tools`, `agent.trace` and
+`agent.security` rather than duplicating them.
+
+```
+goal
+  -> TaskManager       durable task: received -> classified -> planned
+  -> ContextPlanner    choose sources and a token budget
+  -> KnowledgeIndex    symbols/imports plus optional FTS excerpts
+  -> Retrieval         memory + repository evidence, ranked, deduplicated,
+                       conflicts surfaced, compressed per source
+  -> Orchestrator      intent, complexity, ordered plan (templates, not prose)
+  -> SpecialistRunner  one role, a tool allowlist, a bounded context package
+  -> ToolRegistry      schema validation, policy, output limit
+  -> QualityGate       fences, python syntax, API symbols/signatures,
+                       citations, tests, claims, goal grounding, completeness
+  -> corrective step   one replan per failure, then stop rather than loop
+  -> Synthesis         final deliverable, checked again and repaired once
+  -> Memory + metrics  working/episodic/semantic/procedural, evaluation,
+                       context/model/tool telemetry, durable task result
+```
+
+### Run it
+
+```bash
+# Show the plan without touching the model:
+python3 -m agent.harness --plan-only "fix the failing test in agent/chat.py"
+
+# One task against the running server (make ui starts one):
+python3 -m agent.harness "summarise what the read_file tool does"
+make harness GOAL="add a --json flag to the CLI"
+# Or open http://127.0.0.1:8765/ and use the Harness tab.
+
+# What previous runs did and how they scored:
+python3 -m agent.harness --status
+make harness-status
+```
+
+Useful flags: `--read-only`, `--no-tests`, `--max-steps`, `--max-replans`,
+`--context-tokens`, `--online` (research), `--trace PATH`, `--json`, `--root`,
+`--db`, `--tasks`, `--recover`.
+The command exits 0 only when every step and every final check passed; an
+unverified answer exits 1 with the failed checks printed.
+
+### What each part does
+
+| Module | Responsibility |
+| --- | --- |
+| `tasks.py` | Durable task records, validated transitions, checkpoints, optimistic versions and restart recovery |
+| `context.py` | Context planner, ranking, deduplication, conservative conflict detection, per-source compression, token allocation and assembly |
+| `knowledge.py` | Ranked symbol/import evidence and optional repository excerpts, emitted as bounded context items |
+| `orchestrator.py` | Eight intent classes, complexity estimate, per-intent plan templates, one corrective step on failure |
+| `specialists.py` | Developer, researcher, debugger, reviewer, architect, data analyst: prompts, tools, checks |
+| `registry.py` | Tool catalogue with JSON-schema arguments, allowlists, read-only policy, output summaries |
+| `codebase.py` | `ast` symbol table and import graph: definitions, importers, prompt-sized context |
+| `verify.py` | Mechanical checks plus `quality_gate`: accept, repair once, or fail |
+| `memory.py` | Four SQLite layers, fact versions/provenance, evaluation records |
+| `answers.py` | Chat/harness answer plans, completeness and code-symbol checks, one-shot expansion |
+| `telemetry.py` | Per-run context, model, tool, retrieval and validation metrics |
+| `research.py` | Question decomposition, Wikipedia/arXiv/Semantic Scholar or static providers, passage extraction, corroboration, conflicts, numbered report |
+| `evaluation.py` | The per-run record and the "next time" suggestions derived from it |
+| `harness.py` | The state machine, final synthesis/repair, and the CLI |
+
+Plans are deterministic. A 3B asked to invent a plan produces prose; the same
+model asked to execute one step of a fixed procedure produces usable work, and
+the number of steps stays bounded. `--plan-only` prints the exact plan that
+would run.
+
+Memory is one file (`state/harness.sqlite3` by default):
+
+| Layer | Table | Holds |
+| --- | --- | --- |
+| working | `working` | last completed step per run, for inspection/resume |
+| episodic | `episodes` | goal, plan, outcome, success, tokens, duration |
+| semantic | `facts` + `memory_versions` | subject/statement/source/confidence, deduplicated, every accepted version retained |
+| procedural | `procedures` | workflow steps with success/failure counts |
+| evaluation | `evaluations` | completed, plan followed, tools ok, tests, citations, errors, opportunities |
+| tasks | `tasks` + `task_events` | durable lifecycle state, plan, context references, checkpoint, result and version |
+| telemetry | `run_metrics` | context tokens/items/drops/conflicts, model tokens, tools, replans, stage timings |
+
+Retrieval across memory is term overlap, not embeddings: on a few hundred short
+rows it is inspectable with SQL and needs no vector service.
+
+### Verification is mechanical
+
+The harness never asks the model whether it did well. A step fails when:
+
+- the answer is empty or a refusal;
+- code fences are unbalanced or a `python` block does not compile;
+- a cited `[n]` is outside the supplied source list;
+- the project's test command fails, when that step asks for tests;
+- the answer claims tests ran when none did;
+- the answer says the code does not implement something, but the code map finds
+  a matching definition;
+- a code sample imports a name that is not defined in that module, calls a
+  project function/method with missing, extra or unknown arguments, or reads
+  an attribute its returned class does not define;
+- the goal names a symbol (for example `ChatSession`) and the answer never
+  mentions that symbol or its file;
+- a detailed request gets fewer words, sections or code blocks than its answer
+  plan requires (the same completeness check is used in chat).
+
+A failure becomes the input to one corrective step (`--max-replans`, default 1),
+then the run stops instead of repeating the same call. The synthesis is checked
+again and rewritten once if it fails; the evaluation row records every failure
+and a suggestion, not a prompt rewrite.
+
+### Research without invented citations
+
+With `--online`, a research-intent task first runs the deterministic pipeline:
+questions are decomposed, providers return sources, matching passages are
+extracted, corroboration and conflicting figures are counted, and the report
+numbers every source with its URL, type, publication date where available and
+retrieval date. The researcher receives that numbered evidence block and must
+cite it; `verify.py` rejects `[n]` values that do not exist. Without `--online`
+there are no sources, the pipeline says so, and citations are reported as
+unverified rather than passing silently.
+
+### Stack mapping and limits
+
+The proposal's stack assumes third-party services. This project is stdlib-only,
+so the equivalent pieces are:
+
+| Proposed | Here |
+| --- | --- |
+| Tree-sitter / AST | Python `ast` (exact for Python, not other languages) |
+| Qdrant + BM25 | SQLite FTS5 index already in `agent/repo_index.py`, term overlap for memory |
+| Pydantic | `agent/harness/schema.py` (the JSON-schema subset used here) |
+| Langfuse / DeepEval | `agent/trace.py` JSONL, the `evaluations` table and `run_metrics` |
+| Docker sandbox | `Workspace` path confinement and command allowlist, not a sandbox |
+| Playwright | none; browser automation is not implemented |
+
+Not implemented, deliberately: model routing to a larger model (the local
+server has one model), automatic prompt rewriting (evidence is collected in
+`evaluations` instead), graph RAG, semantic caching, and multi-hop web
+browsing. Task writes use SQLite transactions plus an optimistic version
+check; there is no parallel scheduler, so cross-process concurrency would still
+need a database-backed queue and is not enabled for one local model server. The web UI's **Harness** tab uses
+the same class as `make harness`, not a parallel path. `factual_accuracy` is
+stored as `NULL` until there is a labelled benchmark to compute it against.
 
 ## Evals
 
@@ -1100,10 +1428,12 @@ file together are the persisted failure artifact for a run.
 python3 -m unittest discover -s tests -v
 ```
 
-290 tests, no network or model required — the client and streaming tests start a
+417 tests, no network or model required — the client and streaming tests start a
 local mock HTTP server on an ephemeral port, and the runner/chat/CLI/agent tests
-use a fake client. `make eval-offline` adds the scripted agent cases, and CI
-runs both. To run a single module:
+use a fake client. `tests/test_renderer.py` drives the real reply renderer with
+`node`, sliced out of `agent/web/app.js`, and is skipped when node is absent.
+`make eval-offline` adds the scripted agent cases, and CI runs both. To run a
+single module:
 
 ```bash
 python3 -m unittest tests.test_llm_client -v
@@ -1123,4 +1453,6 @@ python3 -m unittest tests.test_security -v
 python3 -m unittest tests.test_migrations -v
 python3 -m unittest tests.test_trace -v
 python3 -m unittest tests.test_concurrency -v
+python3 -m unittest tests.test_renderer -v
+python3 -m unittest tests.test_webapp -v
 ```
