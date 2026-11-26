@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from agent import documents
 from agent.security import AuditLog, Policy, PolicyError
 
 MAX_READ_LINES = 400
@@ -250,12 +251,19 @@ class Workspace:
         self._check_read(target)
         if not target.is_file():
             raise ToolError(f"not a file: {path}")
-        if target.suffix.lower() in BINARY_SUFFIXES:
+        if documents.is_rich_document(target.name):
+            # PDF, DOCX, ODT, XLSX, EPUB, RTF… decoded instead of refused.
+            try:
+                text = documents.extract_text(target)
+            except documents.DocumentError as exc:
+                raise ToolError(str(exc)) from exc
+        elif target.suffix.lower() in BINARY_SUFFIXES:
             raise ToolError(f"refusing to read a binary file: {path}")
-        try:
-            text = target.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            raise ToolError(f"cannot read {path}: {exc}") from exc
+        else:
+            try:
+                text = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                raise ToolError(f"cannot read {path}: {exc}") from exc
 
         lines = text.splitlines()
         first = _line_number(start, 1, "start")
@@ -285,7 +293,10 @@ class Workspace:
                 break
             if not path.is_file() or self._ignored(path.relative_to(self.root)):
                 continue
-            if path.suffix.lower() in BINARY_SUFFIXES:
+            suffix = path.suffix.lower()
+            if suffix in BINARY_SUFFIXES and not documents.is_rich_document(
+                path.name
+            ):
                 continue
             self._check_read(path)
             files.append(self._relative(path.resolve()))
