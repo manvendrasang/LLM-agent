@@ -340,9 +340,11 @@ class EvalRunTests(unittest.TestCase):
             EvalCase(id="fine", prompt="hello", expect_contains=("hi",)),
         ]
 
+        # 800 leaves room for the system prompt and the answer while still
+        # being too small for the 400-word case above.
         summary = run_evals(
             cases, self.store, ScriptedClient(["hi"]),
-            context_tokens=200, max_tokens=50,
+            context_tokens=800, max_tokens=50,
         )
 
         self.assertEqual(len(summary.results), 2)
