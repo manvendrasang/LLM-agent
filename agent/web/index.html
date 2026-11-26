@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>local agent</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>local agent</span>
+    </div>
+    <button id="new-chat" class="new-chat">+ New chat</button>
+    <nav id="sessions" class="sessions" aria-label="Chats"></nav>
+
+    <details class="panel">
+      <summary>Shared memory <span id="memory-count" class="count">0</span></summary>
+      <form id="memory-form" class="memory-form">
+        <textarea id="memory-input" rows="2" placeholder="A note every chat should know…" autocomplete="off"></textarea>
+        <button type="submit" class="mini">Add</button>
+      </form>
+      <div id="memory-list" class="memory-list"></div>
+    </details>
+
+    <details class="panel">
+      <summary>Saved contexts <span id="contexts-count" class="count">0</span></summary>
+      <div id="contexts-list" class="contexts-list"></div>
+    </details>
+
+    <footer class="sidebar-footer">
+      <span id="model-pill" class="pill pill-unknown">checking model…</span>
+    </footer>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="title">New chat</h1>
+        <p id="subtitle" class="muted">Runs entirely on this machine.</p>
+      </div>
+      <div class="topbar-right">
+        <div class="tabs" role="tablist" aria-label="Mode">
+          <button id="tab-chat" class="tab active" role="tab" aria-selected="true">Chat</button>
+          <button id="tab-harness" class="tab" role="tab" aria-selected="false">Harness</button>
+        </div>
+        <span id="session-id" class="muted mono"></span>
+      </div>
+    </header>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <section id="chat-view" class="view">
+      <section id="messages" class="messages" aria-live="polite">
+        <div class="empty">
+          <h2>Start a conversation</h2>
+          <p>The model answers from the local <code>llama-server</code>. Sessions are stored in
+            <code>state/chat.sqlite3</code> and can be continued in the terminal with
+            <code>python3 -m agent.chat --session &lt;id&gt;</code>.</p>
+        </div>
+      </section>
+
+      <div id="chat-files" class="files hidden"></div>
+      <form id="composer" class="composer">
+        <input id="chat-file" type="file" multiple hidden
+               accept=".pdf,.docx,.docm,.doc,.rtf,.odt,.fodt,.ods,.odp,.epub,.xlsx,.xlsm,.xls,.pptx,.pptm,.ppt,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.conf,.log,.html,.htm,.xml,.tex,.srt,.vtt">
+        <button id="chat-attach" type="button" class="attach" title="Attach documents (PDF, Word, text…) — no images">Attach</button>
+        <textarea id="input" rows="1" placeholder="Ask anything…  (Enter to send, Shift+Enter for a new line)" autocomplete="off"></textarea>
+        <button id="send" type="submit">Send</button>
+      </form>
+      <p class="hint muted">Answers come from a 3B model running locally; it can be confidently wrong.</p>
+    </section>
+
+    <section id="harness-view" class="view hidden">
+      <form id="harness-form" class="harness-form">
+        <label class="field">
+          <span>Task</span>
+          <textarea id="harness-task" rows="3" placeholder="Read agent/tools.py and add a test for list_files." autocomplete="off"></textarea>
+        </label>
+        <div class="harness-fields">
+          <label class="field grow">
+            <span>Repository root</span>
+            <input id="harness-root" type="text" spellcheck="false" autocomplete="off">
+          </label>
+          <label class="field narrow">
+            <span>Model turns / step</span>
+            <input id="harness-steps" type="number" min="1" max="20" value="8">
+          </label>
+        </div>
+        <div class="harness-attach-row">
+          <input id="harness-file" type="file" multiple hidden
+                 accept=".pdf,.docx,.docm,.doc,.rtf,.odt,.fodt,.ods,.odp,.epub,.xlsx,.xlsm,.xls,.pptx,.pptm,.ppt,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.conf,.log,.html,.htm,.xml,.tex,.srt,.vtt">
+          <button id="harness-attach" type="button" class="attach">Attach documents</button>
+          <div id="harness-files" class="files hidden"></div>
+        </div>
+        <div class="harness-actions">
+          <button id="harness-run" type="submit">Run harness</button>
+          <label class="check"><input id="harness-tests" type="checkbox" checked> Run the project's tests</label>
+          <label class="check"><input id="harness-online" type="checkbox"> Fetch research sources</label>
+          <span class="muted small">Plan → specialist → checks; one run at a time. Runs are saved to harness memory.</span>
+        </div>
+      </form>
+      <div id="harness-log" class="harness-log" aria-live="polite"></div>
+    </section>
+  </main>
+</div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-card">
+    <h2 id="modal-title">Delete this chat?</h2>
+    <p id="modal-text" class="muted"></p>
+    <div class="modal-actions">
+      <button id="modal-keep" class="btn">Delete chat, keep context</button>
+      <button id="modal-wipe" class="btn danger">Delete chat and context</button>
+      <button id="modal-cancel" class="btn ghost">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
