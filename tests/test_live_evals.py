@@ -80,11 +80,17 @@ class RunCaseTests(unittest.TestCase):
         self.assertIn("passed 0", report)
 
     def test_max_steps_override_reaches_the_loop(self):
-        client = ScriptedClient(['{"tool": "list_files"}'])
+        client = ScriptedClient(
+            [
+                '{"tool": "list_files", "arguments": {"pattern": "*.py"}}',
+                '{"tool": "list_files", "arguments": {"pattern": "*.md"}}',
+            ]
+        )
 
         outcome = run_case(self._case(), client, max_steps=2)
 
         self.assertEqual(outcome.steps, 2)
+        self.assertEqual(outcome.budget, 2)
         self.assertFalse(outcome.completed)
 
 

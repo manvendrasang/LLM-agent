@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-agent"
+version = "0.1.0"
+description = "A local coding agent over llama.cpp: chat, tool loop, harness and browser UI"
+readme = "README.md"
+requires-python = ">=3.10"
+# Stdlib only: no runtime dependencies, so an offline install needs nothing else.
+dependencies = []
+
+[project.scripts]
+agent = "agent.cli:main"
+agent-ui = "agent.webapp:main"
+
+[tool.setuptools]
+packages = ["agent", "agent.harness"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+agent = ["web/*"]

@@ -11,6 +11,7 @@ from typing import Sequence
 
 from agent.chat import DEFAULT_SYSTEM_PROMPT, ChatSession
 from agent.llm_client import LLMClientError, LocalLLMClient
+from agent.providers import add_provider_argument, provider_from_args
 from agent.repo_index import (
     DEFAULT_RETRIEVAL_LIMIT,
     IndexUnavailableError,
@@ -512,6 +513,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--timeout", type=float, default=120.0, help="request timeout in seconds"
     )
+    add_provider_argument(parser)
     parser.add_argument(
         "--repo-index", default=None, metavar="DB",
         help="retrieve repo excerpts from this FTS5 index during the runs",
@@ -560,11 +562,7 @@ def main(
             return 2
 
     if client is None:
-        client = LocalLLMClient(
-            base_url=args.base_url,
-            model=args.model,
-            timeout_seconds=args.timeout,
-        )
+        client = provider_from_args(args)
 
     threshold = args.confidence_threshold
     if threshold is not None and not (0.0 < threshold <= 1.0):

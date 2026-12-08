@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent.tools import ToolError, Workspace
+from agent.tools import ToolError, Workspace, test_command_allowed
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -112,6 +112,45 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(command=command):
                 with self.assertRaises(ToolError):
                     self.workspace.run_command(command)
+
+    def test_test_runners_for_other_ecosystems_are_accepted(self):
+        allowed = (
+            "pytest -q",
+            "python3 -m pytest -q",
+            "npm test",
+            "npm run test",
+            "npm run test:unit",
+            "yarn test",
+            "pnpm test",
+            "cargo test --lib",
+            "cargo --color never test",
+            "cargo check",
+            "cargo clippy",
+            "go test ./...",
+            "go vet ./...",
+            "node --test",
+        )
+        for command in allowed:
+            with self.subTest(command=command):
+                self.assertTrue(test_command_allowed(command.split()))
+
+    def test_a_test_runner_outside_its_test_shape_is_refused(self):
+        refused = (
+            "npm install",
+            "npm run build",
+            "npm publish",
+            "cargo fmt",
+            "cargo publish",
+            "go run ./cmd/app",
+            "node script.js",
+        )
+        for command in refused:
+            with self.subTest(command=command):
+                self.assertFalse(test_command_allowed(command.split()))
+
+    def test_the_workspace_still_refuses_a_runner_outside_its_test_shape(self):
+        with self.assertRaises(ToolError):
+            self.workspace.run_command("npm install")
 
     def test_command_timeout_is_an_error(self):
         with self.assertRaises(ToolError):

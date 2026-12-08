@@ -20,7 +20,7 @@ from pathlib import Path
 from agent.harness.memory import MemoryStore
 from agent.llm_client import LLMConnectionError
 from agent.session_store import SessionStore
-from agent.webapp import App, serve
+from agent.webapp import App, ApprovalGate, serve
 
 
 class FakeStream:
@@ -47,12 +47,15 @@ class FakeClient:
         self.pieces = list(pieces)
         self.error = error
         self.calls: list[list[dict[str, str]]] = []
+        # Request fields the provider layer reads, per turn.
+        self.stream_kwargs: list[dict] = []
 
     def chat(self, messages, **kwargs):
         raise AssertionError("the chat app must stream")
 
     def chat_stream(self, messages, **kwargs):
         self.calls.append([dict(message) for message in messages])
+        self.stream_kwargs.append(dict(kwargs))
         if self.error is not None:
             raise self.error
         return FakeStream(self.pieces)
@@ -427,6 +430,78 @@ class WebappTest(unittest.TestCase):
         self.assertFalse(done["evaluation"]["plan_followed"])
         self.assertTrue(done["evaluation"]["improvement_opportunities"])
 
+    def test_the_state_lists_models_through_the_provider(self):
+        class ListingClient(FakeClient):
+            def list_models(self, timeout=None):
+                self.probe_timeout = timeout
+                return ["big-model", "small-model"]
+
+        self.start(client=ListingClient())
+        payload = json.loads(self.request("/api/state")[1])
+        self.assertTrue(payload["model"]["ok"])
+        self.assertEqual(payload["model"]["model"], "big-model")
+        self.assertEqual(
+            payload["model"]["models"], ["big-model", "small-model"]
+        )
+        self.assertEqual(self.client.probe_timeout, 1.5)
+
+    def test_chat_switches_the_model_and_rejects_a_blank_one(self):
+        self.start()
+        status, _ = self.request(
+            "/api/chat",
+            method="POST",
+            body={"message": "hello", "model": "qwen2.5-coder-7b"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.client.stream_kwargs[0]["model"], "qwen2.5-coder-7b")
+
+        for model in ("", "   ", 3, "x" * 201):
+            with self.subTest(model=model):
+                status, _ = self.request(
+                    "/api/chat", method="POST", body={"message": "hi", "model": model}
+                )
+                self.assertEqual(status, 400)
+
+    def test_harness_routes_come_from_the_form_and_set_the_budget(self):
+        self.start(client=ScriptedHarnessClient([
+            '{"final": "the note says hi"}',
+            '{"final": "the note says hi"}',
+            '{"final": "the note says hi"}',
+        ]))
+        self.write_file("note.txt", "hi\n")
+        status, raw = self.harness_run({
+            "task": "summarise the file contents",
+            "routes": {"specialist": "local:qwen2.5-coder-32b"},
+        })
+        self.assertEqual(status, 200)
+        done = self.sse_events(raw)[-1][1]
+        stages = {row["stage"]: row for row in done["routes"]}
+        self.assertEqual(stages["specialist"]["provider"], "local")
+        self.assertEqual(stages["specialist"]["model"], "qwen2.5-coder-32b")
+        # 32768-token window at the default half share, not the old fixed 4000.
+        self.assertEqual(done["context_budget"], 16384)
+
+    def test_the_context_budget_is_derived_when_no_route_is_given(self):
+        self.start(client=ScriptedHarnessClient(['{"final": "done"}']))
+        status, raw = self.harness_run({"task": "summarise this project"})
+        self.assertEqual(status, 200)
+        done = self.sse_events(raw)[-1][1]
+        # An unknown model gets the conservative 8192 window.
+        self.assertEqual(done["context_budget"], 4096)
+
+    def test_harness_rejects_bad_routes(self):
+        self.start()
+        for routes in (
+            {"specialist": "ghost:model"},
+            {"nonsense": "local"},
+            {"specialist": ""},
+            ["specialist"],
+            "local",
+        ):
+            with self.subTest(routes=routes):
+                status, _ = self.harness_run({"task": "x", "routes": routes})
+                self.assertEqual(status, 400)
+
     def test_harness_rejects_a_missing_root(self):
         self.start()
         status, raw = self.harness_run(
@@ -445,6 +520,8 @@ class WebappTest(unittest.TestCase):
             {"task": "x", "run_tests": "yes"},
             {"task": "x", "online": 1},
             {"task": "x", "root": 3},
+            {"task": "x", "context_tokens": -1},
+            {"task": "x", "context_tokens": "4000"},
         ]
         for body in cases:
             with self.subTest(body=body):
@@ -571,6 +648,142 @@ class WebappTest(unittest.TestCase):
         self.start()
         status, _ = self.request("/api/state", method="POST", body={})
         self.assertEqual(status, 404)
+
+    # -- coding agent ---------------------------------------------------
+
+    def test_agent_writes_a_file_shows_the_diff_and_reverts_it(self):
+        self.start(client=ScriptedHarnessClient([
+            '{"tool": "write_file", "arguments": {"path": "a.py", "content": "x = 2\\n"}}',
+            '{"final": "changed a.py"}',
+        ]))
+        self.write_file("a.py", "x = 1\n")
+
+        status, raw = self.request(
+            "/api/agent", method="POST",
+            body={"task": "change a.py", "max_steps": 4},
+        )
+        self.assertEqual(status, 200)
+        events = self.sse_events(raw)
+        names = [name for name, _ in events]
+        self.assertEqual(names[0], "start")
+        self.assertIn("step", names)
+        self.assertEqual(names[-1], "done")
+
+        done = events[-1][1]
+        self.assertTrue(done["completed"])
+        self.assertIn("+x = 2", done["diff"])
+        self.assertEqual(done["changed"], ["a.py"])
+        self.assertEqual(
+            (Path(self.tmp.name) / "a.py").read_text(encoding="utf-8"), "x = 2\n"
+        )
+
+        status, raw = self.request(
+            "/api/agent/revert", method="POST", body={"task_id": done["task_id"]}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("a.py", json.loads(raw)["reverted"])
+        self.assertEqual(
+            (Path(self.tmp.name) / "a.py").read_text(encoding="utf-8"), "x = 1\n"
+        )
+
+    def test_an_interrupted_run_is_checkpointed_and_can_be_resumed(self):
+        class FlakyClient(ScriptedHarnessClient):
+            """One call dies after the first tool step; the next one works."""
+
+            def __init__(self, replies):
+                super().__init__(replies)
+                self.attempts = 0
+
+            def chat(self, messages, **kwargs):
+                self.attempts += 1
+                if self.attempts == 2:
+                    raise LLMConnectionError("server went away")
+                return super().chat(messages, **kwargs)
+
+        self.start(client=FlakyClient([
+            '{"tool": "read_file", "arguments": {"path": "a.py"}}',
+            '{"final": "read it"}',
+        ]))
+        self.write_file("a.py", "x = 1\n")
+
+        status, raw = self.request(
+            "/api/agent", method="POST",
+            body={"task": "read a.py", "max_steps": 4},
+        )
+        self.assertEqual(status, 200)
+        events = self.sse_events(raw)
+        self.assertEqual(events[-1][0], "error")
+        task_id = json.loads(self.request("/api/state")[1])["agent"]["tasks"][0]["id"]
+
+        status, raw = self.request(
+            "/api/agent", method="POST", body={"task_id": task_id}
+        )
+        self.assertEqual(status, 200)
+        done = self.sse_events(raw)[-1]
+        self.assertEqual(done[0], "done")
+        self.assertTrue(done[1]["completed"])
+        self.assertEqual(done[1]["answer"], "read it")
+
+    def test_a_configured_read_only_run_refuses_the_write_and_the_ledger(self):
+        self.start(
+            client=ScriptedHarnessClient([
+                '{"tool": "write_file", "arguments": '
+                '{"path": "a.py", "content": "x = 2\\n"}}',
+                '{"final": "the write was refused"}',
+            ]),
+            agent_options={"read_only": True, "max_steps": 4},
+        )
+        self.write_file("a.py", "x = 1\n")
+
+        status, raw = self.request(
+            "/api/agent", method="POST", body={"task": "change a.py"}
+        )
+        self.assertEqual(status, 200)
+        done = self.sse_events(raw)[-1][1]
+        self.assertEqual(done["changed"], [])
+        self.assertIn("read-only", done["steps"][0]["output"])
+        self.assertEqual(
+            (Path(self.tmp.name) / "a.py").read_text(encoding="utf-8"), "x = 1\n"
+        )
+
+    def test_the_agent_lists_runs_and_refuses_a_second_run(self):
+        self.start(client=ScriptedHarnessClient(['{"final": "done"}']))
+        status, raw = self.request(
+            "/api/agent", method="POST", body={"task": "say done"}
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(self.request("/api/state")[1])
+        self.assertEqual(len(payload["agent"]["tasks"]), 1)
+        self.assertFalse(payload["agent"]["busy"])
+
+        with self.app.agent_lock:
+            status, _ = self.request(
+                "/api/agent", method="POST", body={"task": "another"}
+            )
+            self.assertEqual(status, 409)
+
+    def test_cancelling_without_a_run_is_a_conflict(self):
+        self.start()
+        status, _ = self.request("/api/agent/cancel", method="POST", body={})
+        self.assertEqual(status, 409)
+
+    def test_an_approval_gate_blocks_until_it_is_answered(self):
+        gate = ApprovalGate()
+        self.assertTrue(gate.open("write-1"))
+        answers: list[bool] = []
+        thread = threading.Thread(target=lambda: answers.append(gate.wait(2)))
+        thread.start()
+        self.assertFalse(gate.resolve("someone-else", True))
+        self.assertTrue(gate.resolve("write-1", False))
+        thread.join(3)
+        self.assertEqual(answers, [False])
+
+    def test_approving_everything_stops_further_prompts(self):
+        gate = ApprovalGate()
+        self.assertTrue(gate.open("write-1"))
+        self.assertTrue(gate.resolve("write-1", True, remember=True))
+        self.assertFalse(gate.open("write-2"))
+        self.assertTrue(gate.allow_all)
 
 
 if __name__ == "__main__":

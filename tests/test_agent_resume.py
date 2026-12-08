@@ -121,13 +121,18 @@ class StoredRunTests(unittest.TestCase):
         with self.assertRaises(LLMConnectionError):
             self._agent(first, max_steps=3).run()
 
-        # Two steps are on the checkpoint, so a three-step task has one left.
-        resumed = FakeClient(['{"tool": "read_file", "arguments": {"path": "app.py"}}'])
+        # One step is on the checkpoint (the repeated call is nudged rather
+        # than run again), so a three-step task has two left, not three.
+        resumed = FakeClient([
+            '{"tool": "read_file", "arguments": {"path": "app.py"}}',
+            '{"tool": "list_files"}',
+            '{"final": "done"}',
+        ])
         result = self._agent(resumed, max_steps=3).run()
 
         self.assertFalse(result.completed)
         self.assertEqual(len(result.steps), 3)
-        self.assertEqual(len(resumed.calls), 1)
+        self.assertEqual(len(resumed.calls), 2)
 
     def test_a_failed_verification_is_stored_as_failed(self):
         task = self.store.create_task("make ok.txt")
@@ -155,7 +160,7 @@ class StoredRunTests(unittest.TestCase):
         first = FakeClient(
             [
                 '{"tool": "read_file", "arguments": {"path": "app.py"}}',
-                '{"tool": "read_file", "arguments": {"path": "app.py"}}',
+                '{"tool": "list_files", "arguments": {"pattern": "*.py"}}',
             ]
         )
         result = CodingAgent(

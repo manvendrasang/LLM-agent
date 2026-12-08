@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from agent.agent_loop import CodingAgent
-from agent.llm_client import LocalLLMClient
+from agent.llm_client import LLMClientError, LocalLLMClient
+from agent.providers import add_provider_argument, provider_from_args
 from agent.tools import Workspace
 
 DEFAULT_CASES_PATH = "evals/agent_live_cases.json"
@@ -71,6 +72,9 @@ class LiveOutcome:
     verified: bool | None
     wall_ms: float
     answer: str
+    # The step budget the run had, so the report shows how much headroom was
+    # left rather than only what was spent.
+    budget: int = 0
 
     @property
     def passed(self) -> bool:
@@ -162,10 +166,11 @@ def run_case(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
 
+        budget = case.max_steps if max_steps is None else max_steps
         agent = CodingAgent(
             Workspace(root),
             client,
-            max_steps=case.max_steps if max_steps is None else max_steps,
+            max_steps=budget,
             max_tokens=max_tokens,
             verify=case.verify,
         )
@@ -199,6 +204,7 @@ def run_case(
         verified=result.verified,
         wall_ms=wall_ms,
         answer=result.answer,
+        budget=budget,
     )
 
 
@@ -207,8 +213,9 @@ def format_outcomes(outcomes: Sequence[LiveOutcome]) -> str:
     for outcome in outcomes:
         mark = "PASS" if outcome.passed else "FAIL"
         tools = ", ".join(outcome.tools) or "-"
+        budget = f"/{outcome.budget}" if outcome.budget else ""
         lines.append(
-            f"{mark}  {outcome.case.id:<24} steps={outcome.steps} "
+            f"{mark}  {outcome.case.id:<24} steps={outcome.steps}{budget} "
             f"tools={len(outcome.tools)} {outcome.wall_ms / 1000:5.1f}s  {tools}"
         )
         for failure in outcome.failures:
@@ -247,10 +254,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="override the per-case step limit",
     )
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
+    parser.add_argument(
+        "--repeat", type=int, default=1, metavar="N",
+        help="run every case N times, for a stability read (default 1)",
+    )
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--model", default=None)
     parser.add_argument("--timeout", type=float, default=180.0)
+    add_provider_argument(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -264,23 +276,43 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: no live case with id {args.only!r}", file=sys.stderr)
             return 2
 
-    client = LocalLLMClient(
-        base_url=args.base_url,
-        model=args.model,
-        timeout_seconds=args.timeout,
-    )
-    outcomes = []
-    for case in cases:
-        outcome = run_case(
-            case,
-            client,
-            max_steps=args.max_steps,
-            max_tokens=args.max_tokens,
+    if args.repeat < 1:
+        print("error: --repeat must be at least 1", file=sys.stderr)
+        return 2
+
+    client = provider_from_args(args)
+    try:
+        # A server that is not there fails every case in milliseconds with an
+        # empty answer; that is a broken harness, not a model result.
+        client.models(timeout=2.0)
+    except (LLMClientError, OSError) as exc:
+        print(
+            f"error: no model answered on {getattr(client, 'base_url', '')} "
+            f"({exc}); start llama-server first",
+            file=sys.stderr,
         )
-        outcomes.append(outcome)
-        # The per-case block, failures and answer included: a live failure is
-        # diagnosed from the log, not from a re-run.
-        print(format_outcomes([outcome]).split("\n\n", 1)[0], flush=True)
+        return 2
+
+    outcomes = []
+    for _ in range(args.repeat):
+        for case in cases:
+            try:
+                outcome = run_case(
+                    case,
+                    client,
+                    max_steps=args.max_steps,
+                    max_tokens=args.max_tokens,
+                )
+            except LLMClientError as exc:
+                print(
+                    f"error: {case.id}: model call failed ({exc})",
+                    file=sys.stderr,
+                )
+                return 2
+            outcomes.append(outcome)
+            # The per-case block, failures and answer included: a live failure
+            # is diagnosed from the log, not from a re-run.
+            print(format_outcomes([outcome]).split("\n\n", 1)[0], flush=True)
 
     print()
     print(format_outcomes(outcomes).split("\n\n", 1)[1])

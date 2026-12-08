@@ -6,6 +6,7 @@ const el = {
   input: document.getElementById("input"),
   send: document.getElementById("send"),
   form: document.getElementById("composer"),
+  chatModel: document.getElementById("chat-model"),
   chatFiles: document.getElementById("chat-files"),
   chatAttach: document.getElementById("chat-attach"),
   chatFileInput: document.getElementById("chat-file"),
@@ -19,13 +20,30 @@ const el = {
   sessionId: document.getElementById("session-id"),
   newChat: document.getElementById("new-chat"),
   tabChat: document.getElementById("tab-chat"),
+  tabAgent: document.getElementById("tab-agent"),
   tabHarness: document.getElementById("tab-harness"),
   chatView: document.getElementById("chat-view"),
+  agentView: document.getElementById("agent-view"),
+  agentForm: document.getElementById("agent-form"),
+  agentTask: document.getElementById("agent-task"),
+  agentRoot: document.getElementById("agent-root"),
+  agentSteps: document.getElementById("agent-steps"),
+  agentVerify: document.getElementById("agent-verify"),
+  agentApprove: document.getElementById("agent-approve"),
+  agentRun: document.getElementById("agent-run"),
+  agentCancel: document.getElementById("agent-cancel"),
+  agentRevert: document.getElementById("agent-revert"),
+  agentLog: document.getElementById("agent-log"),
+  agentRuns: document.getElementById("agent-runs"),
+  agentRunsCount: document.getElementById("agent-runs-count"),
   harnessView: document.getElementById("harness-view"),
   harnessForm: document.getElementById("harness-form"),
   harnessTask: document.getElementById("harness-task"),
   harnessRoot: document.getElementById("harness-root"),
   harnessSteps: document.getElementById("harness-steps"),
+  harnessRouteSpecialist: document.getElementById("harness-route-specialist"),
+  harnessRouteSynthesise: document.getElementById("harness-route-synthesise"),
+  harnessRouteRepair: document.getElementById("harness-route-repair"),
   harnessTests: document.getElementById("harness-tests"),
   harnessOnline: document.getElementById("harness-online"),
   harnessRun: document.getElementById("harness-run"),
@@ -49,10 +67,13 @@ const state = {
   sessionId: null,
   busy: false,
   harnessBusy: false,
+  agentBusy: false,
+  agentTaskId: null,
+  agentRootSeeded: false,
   sessions: [],
   contexts: [],
   memory: [],
-  harness: { root: "", max_steps: 8, run_tests: true },
+  harness: { root: "", max_steps: 8, run_tests: true, routes: {}, context_tokens: 0 },
   pendingDelete: null,
   rootSeeded: false,
   // Documents chosen but not sent yet, per view.
@@ -880,7 +901,27 @@ function renderContexts() {
   });
 }
 
+// The server's advertised models, plus the empty "server default" choice. The
+// list is only rebuilt when it changes, so an open dropdown is never yanked
+// away by the state poll.
+function renderModelChoices(models) {
+  const values = [""].concat(models);
+  const signature = JSON.stringify(values);
+  if (el.chatModel.dataset.values === signature) return;
+  const current = el.chatModel.value;
+  el.chatModel.innerHTML = "";
+  for (const value of values) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value || "server default";
+    el.chatModel.append(option);
+  }
+  el.chatModel.dataset.values = signature;
+  el.chatModel.value = values.includes(current) ? current : "";
+}
+
 function setModelStatus(model) {
+  renderModelChoices(model.models || []);
   el.pill.className = "pill";
   if (model.ok === true) {
     el.pill.classList.add("pill-ok");
@@ -925,6 +966,15 @@ async function loadState() {
     state.rootSeeded = true;
   }
   el.harnessSteps.max = String(data.harness.max_steps_limit);
+  if (!state.agentRootSeeded) {
+    el.agentRoot.value = data.agent.root;
+    state.agentRootSeeded = true;
+  }
+  el.agentSteps.max = String(data.agent.max_steps_limit);
+  if (!el.agentVerify.value && data.agent.verify) {
+    el.agentVerify.value = data.agent.verify;
+  }
+  renderAgentRuns(data.agent);
 }
 
 // -- chats ---------------------------------------------------------------
@@ -1033,6 +1083,7 @@ async function sendMessage(text, attachments) {
       body: JSON.stringify({
         session_id: state.sessionId,
         message: text,
+        model: el.chatModel.value || null,
         documents: attachments,
       }),
     });
@@ -1134,15 +1185,23 @@ async function restoreContext(contextId) {
 
 function setView(view) {
   state.view = view;
-  const harness = view === "harness";
-  el.chatView.classList.toggle("hidden", harness);
-  el.harnessView.classList.toggle("hidden", !harness);
-  el.tabChat.classList.toggle("active", !harness);
-  el.tabHarness.classList.toggle("active", harness);
-  el.tabChat.setAttribute("aria-selected", String(!harness));
-  el.tabHarness.setAttribute("aria-selected", String(harness));
-  el.sessionId.textContent = harness ? "" : state.sessionId || "";
-  if (harness) {
+  const views = [
+    ["chat", el.chatView, el.tabChat],
+    ["agent", el.agentView, el.tabAgent],
+    ["harness", el.harnessView, el.tabHarness],
+  ];
+  for (const [name, node, tab] of views) {
+    const active = name === view;
+    node.classList.toggle("hidden", !active);
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  el.sessionId.textContent = view === "chat" ? state.sessionId || "" : "";
+  if (view === "agent") {
+    el.title.textContent = "Coding agent";
+    el.subtitle.textContent = "Calls tools on the repository, one JSON action per turn.";
+    el.agentTask.focus();
+  } else if (view === "harness") {
     el.title.textContent = "Harness task";
     el.subtitle.textContent = "Plans, routes to a specialist, checks the result.";
     el.harnessTask.focus();
@@ -1267,6 +1326,18 @@ function renderHarnessResult(done) {
 
   card.append(head, answer, meta);
 
+  if (done.routes && done.routes.length) {
+    const routing = document.createElement("div");
+    routing.className = "meta";
+    routing.textContent =
+      "routing " +
+      done.routes
+        .map((row) => `${row.stage}=${row.provider}:${row.model}`)
+        .join(" · ") +
+      (done.context_budget ? ` · context budget ${done.context_budget} tokens` : "");
+    card.append(routing);
+  }
+
   const checks = done.verification || [];
   if (checks.length) {
     const details = document.createElement("details");
@@ -1282,6 +1353,22 @@ function renderHarnessResult(done) {
   }
 }
 
+// Only the stages the user filled in are sent, so an empty field keeps the
+// server's own route instead of pinning a model nobody chose.
+function harnessRoutes() {
+  const routes = {};
+  const fields = [
+    ["specialist", el.harnessRouteSpecialist],
+    ["synthesise", el.harnessRouteSynthesise],
+    ["repair", el.harnessRouteRepair],
+  ];
+  for (const [stage, input] of fields) {
+    const value = input.value.trim();
+    if (value) routes[stage] = value;
+  }
+  return routes;
+}
+
 async function runHarness(event) {
   event.preventDefault();
   if (state.harnessBusy || state.busy) return;
@@ -1292,6 +1379,7 @@ async function runHarness(event) {
     return;
   }
   const maxSteps = Number.parseInt(el.harnessSteps.value, 10) || 8;
+  const routes = harnessRoutes();
   const attachments = await readAttachments("harness");
 
   state.harnessBusy = true;
@@ -1314,6 +1402,7 @@ async function runHarness(event) {
         max_steps: maxSteps,
         run_tests: el.harnessTests.checked,
         online: el.harnessOnline.checked,
+        routes,
         documents: attachments,
       }),
     });
@@ -1359,6 +1448,292 @@ async function runHarness(event) {
   } finally {
     state.harnessBusy = false;
     el.harnessRun.disabled = false;
+    loadState().catch(() => {});
+  }
+}
+
+// -- agent ---------------------------------------------------------------
+
+function agentCard(className) {
+  const card = document.createElement("div");
+  card.className = `harness-step ${className}`;
+  el.agentLog.append(card);
+  el.agentLog.scrollTop = el.agentLog.scrollHeight;
+  return card;
+}
+
+function agentHead(text) {
+  const head = document.createElement("div");
+  head.className = "step-head";
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = text;
+  head.append(badge);
+  return head;
+}
+
+function agentStepCard(data) {
+  const card = agentCard(data.ok ? "ok" : "failed");
+  const head = agentHead(String(data.index));
+  const name = document.createElement("span");
+  name.className = "step-name";
+  name.textContent = data.kind === "invalid"
+    ? "invalid reply"
+    : `${data.tool}(${Object.entries(data.arguments || {})
+        .map(([key, value]) => `${key}=${value}`)
+        .join(", ")})`;
+  const status = document.createElement("span");
+  status.className = "status " + (data.ok ? "ok" : "failed");
+  status.textContent = data.ok ? "ok" : "failed";
+  head.append(name, status);
+  card.append(head);
+  if (data.output) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "output";
+    const pre = document.createElement("pre");
+    pre.className = "agent-output";
+    pre.textContent = data.output;
+    details.append(summary, pre);
+    card.append(details);
+  }
+}
+
+function diffCard(diff, { path = "", actions = null } = {}) {
+  const card = agentCard("result");
+  card.append(agentHead(path || "diff"));
+  const pre = document.createElement("pre");
+  pre.className = "diff";
+  pre.textContent = diff || "(no change)";
+  card.append(pre);
+  if (actions) card.append(actions);
+  return card;
+}
+
+function approvalCard(data) {
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  const yes = document.createElement("button");
+  yes.type = "button";
+  yes.className = "mini";
+  yes.textContent = "Approve write";
+  const always = document.createElement("button");
+  always.type = "button";
+  always.className = "mini";
+  always.textContent = "Approve all";
+  const no = document.createElement("button");
+  no.type = "button";
+  no.className = "mini danger";
+  no.textContent = "Deny";
+  const answer = (approve, remember) => {
+    yes.disabled = true;
+    always.disabled = true;
+    no.disabled = true;
+    postJson("/api/agent/approve", { id: data.id, approve, remember })
+      .catch((error) => showBanner(error.message));
+  };
+  yes.addEventListener("click", () => answer(true, false));
+  always.addEventListener("click", () => answer(true, true));
+  no.addEventListener("click", () => answer(false, false));
+  actions.append(yes, always, no);
+  diffCard(data.diff, { path: `approve ${data.path}`, actions });
+}
+
+function renderAgentResult(done) {
+  const card = agentCard(done.completed ? "result" : "failed");
+  const head = agentHead(done.completed ? "completed" : "unfinished");
+  if (done.verified !== null && done.verified !== undefined) {
+    const badge = document.createElement("span");
+    badge.className = "badge " + (done.verified ? "good" : "bad");
+    badge.textContent = done.verified ? "verify passed" : "verify failed";
+    head.append(badge);
+  }
+  card.append(head);
+  if (done.verify_output) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "verification output";
+    const pre = document.createElement("pre");
+    pre.textContent = done.verify_output;
+    details.append(summary, pre);
+    card.append(details);
+  }
+  const answer = document.createElement("div");
+  answer.className = "bubble";
+  answer.innerHTML = render(done.answer || "(no final answer)");
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = [
+    `${(done.steps || []).length} step(s)`,
+    `${done.tokens || 0} tokens`,
+    `${Math.round(done.duration_ms || 0)} ms`,
+    done.task_id ? `run ${done.task_id.slice(0, 8)}` : "",
+  ].filter(Boolean).join(" · ");
+  card.append(answer, meta);
+  if (done.diff) diffCard(done.diff, { path: "changes in this run" });
+  if ((done.changed || []).length) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mini";
+    button.textContent = `Revert ${done.changed.length} file(s)`;
+    button.addEventListener("click", () => revertRun(done.task_id));
+    card.append(button);
+  }
+}
+
+async function revertRun(taskId) {
+  try {
+    const data = await postJson("/api/agent/revert", { task_id: taskId });
+    showBanner(
+      `Reverted ${data.reverted.length} file(s): ${data.reverted.join(", ") || "none"}`
+    );
+    el.agentRevert.disabled = true;
+    await loadState();
+  } catch (error) {
+    showBanner(error.message);
+  }
+}
+
+async function cancelAgent() {
+  try {
+    await postJson("/api/agent/cancel", {});
+    el.agentCancel.disabled = true;
+  } catch (error) {
+    showBanner(error.message);
+  }
+}
+
+function renderAgentRuns(agent) {
+  const runs = agent.tasks || [];
+  el.agentRunsCount.textContent = String(runs.length);
+  el.agentRuns.innerHTML = "";
+  if (!runs.length) {
+    const empty = document.createElement("div");
+    empty.className = "muted small";
+    empty.textContent = "no runs yet";
+    el.agentRuns.append(empty);
+    return;
+  }
+  runs.forEach((run) => {
+    const row = document.createElement("div");
+    row.className = "agent-run" + (run.id === state.agentTaskId ? " active" : "");
+    const text = document.createElement("div");
+    text.className = "agent-run-text";
+    const label = document.createElement("div");
+    label.textContent = run.description;
+    const detail = document.createElement("div");
+    detail.className = "muted small";
+    detail.textContent = `${run.status}${
+      run.error ? ` · ${run.error}` : ""
+    } · ${formatWhen(run.updated_at)}`;
+    text.append(label, detail);
+    const actions = document.createElement("div");
+    actions.className = "context-actions";
+    const resume = document.createElement("button");
+    resume.type = "button";
+    resume.className = "mini";
+    resume.textContent = "Resume";
+    resume.title = "Continue this checkpointed run";
+    resume.addEventListener("click", () => {
+      setView("agent");
+      startAgent(run.id);
+    });
+    const revert = document.createElement("button");
+    revert.type = "button";
+    revert.className = "icon";
+    revert.textContent = "↺";
+    revert.title = "Revert the writes this run recorded";
+    revert.addEventListener("click", () => revertRun(run.id));
+    actions.append(resume, revert);
+    row.append(text, actions);
+    el.agentRuns.append(row);
+  });
+}
+
+async function startAgent(taskId = null) {
+  if (state.agentBusy) return;
+  const task = el.agentTask.value.trim();
+  if (!taskId && !task) {
+    showBanner("Give the agent a task first.");
+    return;
+  }
+  state.agentBusy = true;
+  el.agentRun.disabled = true;
+  el.agentCancel.disabled = false;
+  el.agentRevert.disabled = true;
+  hideBanner();
+  el.agentLog.innerHTML = "";
+  const status = document.createElement("div");
+  status.className = "harness-status";
+  status.textContent = taskId ? "Resuming…" : "Starting…";
+  el.agentLog.append(status);
+
+  let finished = false;
+  try {
+    const body = taskId
+      ? { task_id: taskId }
+      : {
+          task,
+          root: el.agentRoot.value.trim() || null,
+          max_steps: Number.parseInt(el.agentSteps.value, 10) || 8,
+          verify: el.agentVerify.value.trim() || null,
+          approve_writes: el.agentApprove.checked,
+        };
+    const response = await fetch("/api/agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.error || `request failed (${response.status})`);
+    }
+
+    await readSse(response, (event) => {
+      const data = event.data;
+      if (event.name === "start") {
+        state.agentTaskId = data.task_id;
+        status.textContent =
+          `${data.resume ? "Resumed" : "Running"} in ${data.root}` +
+          ` · up to ${data.max_steps} steps` +
+          (data.verify ? ` · verify: ${data.verify}` : "") +
+          (data.approve_writes ? " · writes need approval" : "");
+      } else if (event.name === "step") {
+        agentStepCard(data);
+      } else if (event.name === "write") {
+        diffCard(data.diff, { path: data.path });
+      } else if (event.name === "approval") {
+        approvalCard(data);
+        status.textContent = `Waiting for approval: ${data.path}`;
+      } else if (event.name === "done") {
+        finished = true;
+        state.agentTaskId = data.task_id;
+        status.textContent = data.completed
+          ? "Finished."
+          : "Stopped unfinished; resume it from the run list.";
+        renderAgentResult(data);
+      } else if (event.name === "cancelled") {
+        finished = true;
+        status.textContent = "Cancelled; the run is checkpointed and can be resumed.";
+      } else if (event.name === "error") {
+        finished = true;
+        status.textContent = "";
+        const card = agentCard("failed");
+        card.textContent = data.message;
+      }
+    });
+    if (!finished) {
+      status.textContent = "The stream ended before the run finished.";
+    }
+  } catch (error) {
+    status.textContent = "";
+    const card = agentCard("failed");
+    card.textContent = `${error.message}. Is the model server running?`;
+  } finally {
+    state.agentBusy = false;
+    el.agentRun.disabled = false;
+    el.agentCancel.disabled = true;
+    el.agentRevert.disabled = !state.agentTaskId;
     loadState().catch(() => {});
   }
 }
@@ -1413,8 +1788,17 @@ el.harnessFileInput.addEventListener("change", () => {
 
 el.newChat.addEventListener("click", () => newChat());
 el.tabChat.addEventListener("click", () => setView("chat"));
+el.tabAgent.addEventListener("click", () => setView("agent"));
 el.tabHarness.addEventListener("click", () => setView("harness"));
 el.harnessForm.addEventListener("submit", runHarness);
+el.agentForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  startAgent();
+});
+el.agentCancel.addEventListener("click", () => cancelAgent());
+el.agentRevert.addEventListener("click", () => {
+  if (state.agentTaskId) revertRun(state.agentTaskId);
+});
 
 el.memoryForm.addEventListener("submit", (event) => {
   event.preventDefault();

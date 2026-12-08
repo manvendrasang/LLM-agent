@@ -5,6 +5,7 @@ __pycache__/
 cuda/
 models/
 benchmarks/
+logs/
 
 # C extensions
 *.so

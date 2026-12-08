@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from agent.llm_client import LLMClientError, LocalLLMClient
+from agent.providers import add_provider_argument, provider_from_args
 from agent.repo_index import (
     DEFAULT_RETRIEVAL_LIMIT,
     IndexUnavailableError,
@@ -465,6 +466,7 @@ class ChatSession:
         max_tokens: int = 1024,
         temperature: float = 0.0,
         seed: int | None = None,
+        model: str | None = None,
         summarize: bool = True,
         count_tokens: TokenCounter | None = None,
         confidence_threshold: float | None = None,
@@ -499,6 +501,12 @@ class ChatSession:
         # A pinned seed is what makes two eval runs comparable; without one the
         # server samples with its own default and a borderline case can flip.
         self.seed = seed
+        # Which model answers this conversation. None means the provider's own
+        # default, so a bare client is unchanged and a provider can be swapped
+        # by configuration rather than by editing the call sites.
+        if model is not None and (not isinstance(model, str) or not model.strip()):
+            raise ValueError("model must be a non-empty string")
+        self.model = model.strip() if model else None
         self.summarize = summarize
         self.confidence_threshold = confidence_threshold
         self.retriever = retriever
@@ -697,9 +705,19 @@ class ChatSession:
             messages.pop(removable[0])
             dropped += 1
 
-    def _sampling(self) -> dict[str, int]:
-        """Request payload extras: only the seed, and only when pinned."""
-        return {} if self.seed is None else {"seed": self.seed}
+    def _sampling(self) -> dict[str, int | str]:
+        """Request fields beyond the defaults: the seed and the model, if pinned.
+
+        A bare OpenAI-compatible client ignores ``model`` unless it was built
+        with one; the provider adapters honour it per call, which is what makes
+        the model swappable for a single conversation.
+        """
+        extras: dict[str, int | str] = {}
+        if self.seed is not None:
+            extras["seed"] = self.seed
+        if self.model:
+            extras["model"] = self.model
+        return extras
 
     def _refuse_early(
         self, text: str, started: float, reason: str
@@ -1158,6 +1176,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--base-url", default=None, help="inference server URL")
     parser.add_argument("--model", default=None, help="model id to request")
+    add_provider_argument(parser)
     parser.add_argument(
         "--timeout", type=float, default=120.0, help="request timeout in seconds"
     )
@@ -1217,11 +1236,9 @@ def main(
         return 0
 
     if client is None:
-        client = LocalLLMClient(
-            base_url=args.base_url,
-            model=args.model,
-            timeout_seconds=args.timeout,
-        )
+        # One adapter build behind a flag: the conversation code below never
+        # learns which host or model name answered it.
+        client = provider_from_args(args)
 
     retriever = None
     if args.repo_index is not None:

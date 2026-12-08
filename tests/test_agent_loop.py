@@ -3,7 +3,7 @@
 import tempfile, time, unittest
 from pathlib import Path
 from agent.agent_loop import CodingAgent, main, parse_action
-from agent.llm_client import LLMConnectionError, LLMResponse
+from agent.llm_client import LLMConnectionError, LLMResponse, ToolCall
 from agent.reliability import CancellationToken, CancelledError
 from agent.repo_index import Chunk
 from agent.tools import Workspace
@@ -31,6 +31,14 @@ class ParseActionTests(unittest.TestCase):
         self.assertEqual(action.kind, "tool"); self.assertEqual(action.tool, "read_file")
         self.assertEqual(action.arguments, {"path": "a.py"})
 
+    def test_malformed_tool_call_is_not_an_answer(self):
+        action = parse_action(
+            '{"tool": "write_file", "arguments": {"path": "a.py", '
+            '"content": """x = 1"""}}'
+        )
+        self.assertEqual(action.kind, "invalid")
+        self.assertIn("not valid JSON", action.reason)
+
     def test_tool_call_without_arguments(self):
         action = parse_action('{"tool": "list_files"}')
         self.assertEqual(action.kind, "tool"); self.assertEqual(action.arguments, {})
@@ -52,6 +60,14 @@ class ParseActionTests(unittest.TestCase):
         action = parse_action('{"tool": 3}')
         self.assertEqual(action.kind, "invalid")
 
+    def test_a_native_style_function_block_is_a_tool_call(self):
+        action = parse_action(
+            '```json\n{"name": "read_file", "arguments": {"path": "a.py"}}\n```'
+        )
+        self.assertEqual(action.kind, "tool")
+        self.assertEqual(action.tool, "read_file")
+        self.assertEqual(action.arguments, {"path": "a.py"})
+
     def test_arguments_must_be_object(self):
         action = parse_action('{"tool": "read_file", "arguments": ["a.py"]}')
         self.assertEqual(action.kind, "invalid"); self.assertIn("arguments", action.reason)
@@ -66,6 +82,147 @@ class CodingAgentTests(unittest.TestCase):
         temp_dir = tempfile.TemporaryDirectory(); self.addCleanup(temp_dir.cleanup)
         self.root = Path(temp_dir.name); (self.root / "app.py").write_text("value = 1\n", encoding="utf-8")
         self.workspace = Workspace(self.root)
+
+    def test_a_final_answer_about_a_named_file_must_open_it_first(self):
+        client = FakeClient([
+            '{"final": "app.py sets value to 1."}',
+            '{"tool": "read_file", "arguments": {"path": "app.py"}}',
+            '{"final": "app.py sets value to 1."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=4)
+        result = agent.run("What does app.py contain?")
+        self.assertTrue(result.completed)
+        self.assertEqual([step.kind for step in result.steps], ["tool", "final"])
+        self.assertIn("app.py", client.calls[1][-1]["content"])
+
+    def test_repeating_a_tool_call_is_nudged_not_rerun(self):
+        client = FakeClient([
+            '{"tool": "read_file", "arguments": {"path": "app.py"}}',
+            '{"tool": "read_file", "arguments": {"path": "app.py"}}',
+            '{"final": "app.py sets value to 1."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=3)
+        result = agent.run("What does app.py contain?")
+        self.assertTrue(result.completed)
+        self.assertEqual([step.kind for step in result.steps], ["tool", "final"])
+        self.assertIn("already called read_file", client.calls[2][-1]["content"])
+
+    def test_a_task_without_a_file_name_may_answer_directly(self):
+        client = FakeClient(['{"final": "Nothing to do."}'])
+        agent = CodingAgent(self.workspace, client, max_steps=2)
+        result = agent.run("Say hello and stop.")
+        self.assertTrue(result.completed)
+        self.assertEqual(len(client.calls), 1)
+
+    def test_a_claim_of_an_edit_without_a_write_is_sent_back(self):
+        client = FakeClient([
+            '{"final": "Added a helper function to app.py."}',
+            '{"tool": "write_file", "arguments": '
+            '{"path": "app.py", "content": "def helper():\\n    return 1\\n"}}',
+            '{"final": "Added a helper function to app.py."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=4)
+        result = agent.run("Add a helper function.")
+        self.assertTrue(result.completed)
+        self.assertEqual([step.kind for step in result.steps], ["tool", "final"])
+        self.assertIn("write_file never updated", client.calls[1][-1]["content"])
+        self.assertIn("def helper", (self.root / "app.py").read_text())
+
+    def test_an_edit_claim_needs_a_write_to_the_file_it_names(self):
+        client = FakeClient([
+            '{"tool": "write_file", "arguments": '
+            '{"path": "other.py", "content": "x = 1\\n"}}',
+            '{"final": "Added clamp to app.py."}',
+            '{"tool": "write_file", "arguments": '
+            '{"path": "app.py", "content": "value = 2\\n"}}',
+            '{"final": "Added clamp to app.py."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=6)
+        result = agent.run("Implement clamping.")
+        self.assertTrue(result.completed)
+        self.assertIn("write_file never updated", client.calls[2][-1]["content"])
+        self.assertEqual((self.root / "app.py").read_text(), "value = 2\n")
+
+    def test_a_test_claim_without_a_run_is_sent_back(self):
+        client = FakeClient([
+            '{"final": "All tests passed."}',
+            '{"final": "The workspace sets value to 1."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=3)
+        result = agent.run("Summarise the workspace.")
+        self.assertTrue(result.completed)
+        self.assertEqual([step.kind for step in result.steps], ["final"])
+        self.assertIn("no test command was run", client.calls[1][-1]["content"])
+
+    def test_a_test_claim_after_a_failed_run_is_sent_back(self):
+        client = FakeClient([
+            '{"tool": "run_command", "arguments": '
+            '{"command": "python3 -m unittest discover -q -s missing"}}',
+            '{"final": "All tests passed."}',
+            '{"final": "The suite could not be found."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=4)
+        result = agent.run("Check the suite.")
+        self.assertTrue(result.completed)
+        self.assertEqual(result.steps[-1].kind, "final")
+        self.assertIn("last test command failed", client.calls[2][-1]["content"])
+
+    def test_a_test_claim_after_a_real_run_is_accepted(self):
+        (self.root / "test_ok.py").write_text(
+            "import unittest\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        client = FakeClient([
+            '{"tool": "run_command", "arguments": '
+            '{"command": "python3 -m unittest -q test_ok"}}',
+            '{"final": "All tests passed."}',
+        ])
+        agent = CodingAgent(self.workspace, client, max_steps=3)
+        result = agent.run("Check the suite.")
+        self.assertTrue(result.completed)
+        self.assertEqual(result.steps[-1].kind, "final")
+
+    def test_a_model_that_will_not_open_the_file_ends_unfinished(self):
+        # A rejected answer is never accepted later: the run runs out of turns
+        # and reports that it did, instead of returning the guess as its result.
+        client = FakeClient(['{"final": "app.py is fine."}'])
+        agent = CodingAgent(self.workspace, client, max_steps=2)
+        result = agent.run("What does app.py contain?")
+        self.assertFalse(result.completed)
+        self.assertEqual(len(client.calls), 4)
+        self.assertEqual([step.kind for step in result.steps], [])
+        self.assertEqual(result.answer, "app.py is fine.")
+
+    def test_native_tool_calls_are_executed(self):
+        class NativeClient:
+            def __init__(self):
+                self.calls = []; self.tools = None
+            def chat(self, messages, *, temperature=0.0, max_tokens=256,
+                     seed=None, tools=None, tool_choice=None):
+                self.calls.append([dict(message) for message in messages])
+                self.tools = tools
+                if len(self.calls) == 1:
+                    return LLMResponse(text="", model="fake", prompt_tokens=None,
+                        completion_tokens=None, total_tokens=None,
+                        latency_seconds=0.0,
+                        tool_calls=(ToolCall("call_1", "read_file",
+                            {"path": "app.py"}),))
+                return LLMResponse(text='{"final": "value is 1"}', model="fake",
+                    prompt_tokens=None, completion_tokens=None,
+                    total_tokens=None, latency_seconds=0.0)
+        client = NativeClient()
+        agent = CodingAgent(self.workspace, client, max_steps=3)
+        result = agent.run("What does app.py contain?")
+        self.assertTrue(result.completed)
+        self.assertEqual(result.tools_used, ("read_file",))
+        self.assertEqual(client.tools[0]["function"]["name"], "read_file")
+        self.assertEqual(client.calls[1][-2]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(client.calls[1][-1]["role"], "tool")
+        self.assertEqual(client.calls[1][-1]["tool_call_id"], "call_1")
+        self.assertIn("value = 1", client.calls[1][-1]["content"])
 
     def test_tool_call_executed_and_observed(self):
         client = FakeClient(['{"tool": "read_file", "arguments": {"path": "app.py"}}',
@@ -90,7 +247,7 @@ class CodingAgentTests(unittest.TestCase):
         self.assertEqual(result.answer, "it is missing")
 
     def test_invalid_json_gets_correction(self):
-        client = FakeClient(['{"nope": 1}', '{"final": "fixed"}'])
+        client = FakeClient(['{"nope": 1}', '{"final": "no change was needed"}'])
         result = CodingAgent(self.workspace, client).run("do it")
         self.assertEqual(result.steps[0].kind, "invalid")
         self.assertIn("not a valid action", client.calls[1][-1]["content"])
@@ -113,10 +270,21 @@ class CodingAgentTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
 
     def test_step_limit_stops_looping_model(self):
-        client = FakeClient(['{"tool": "list_files"}'])
+        client = FakeClient([
+            '{"tool": "list_files", "arguments": {"pattern": "*.py"}}',
+            '{"tool": "list_files", "arguments": {"pattern": "*.md"}}',
+            '{"tool": "list_files", "arguments": {"pattern": "*.txt"}}',
+        ])
         result = CodingAgent(self.workspace, client, max_steps=3).run("loop")
         self.assertFalse(result.completed); self.assertEqual(len(result.steps), 3)
         self.assertEqual(len(result.tools_used), 3)
+
+    def test_an_endless_repeat_ends_at_the_turn_budget(self):
+        client = FakeClient(['{"tool": "list_files"}'])
+        result = CodingAgent(self.workspace, client, max_steps=3).run("loop")
+        self.assertFalse(result.completed)
+        self.assertEqual(len(result.steps), 1)
+        self.assertEqual(len(client.calls), 6)
 
     def test_failed_verification_fed_back_and_passes(self):
         verify = 'python3 -c "import pathlib,sys; sys.exit(0 if pathlib.Path(\'ok.txt\').exists() else 1)"'
@@ -125,7 +293,10 @@ class CodingAgentTests(unittest.TestCase):
             '{"final": "now done"}'])
         result = CodingAgent(self.workspace, client, verify=verify).run("make ok.txt")
         self.assertTrue(result.completed); self.assertTrue(result.verified)
-        self.assertIn("Verification failed", client.calls[1][-1]["content"])
+        feedback = client.calls[1][-1]["content"]
+        self.assertIn("Verification failed", feedback)
+        self.assertIn("First error:", feedback)
+        self.assertIn("No file has been changed", feedback)
         self.assertEqual((self.root / "ok.txt").read_text(), "1\n")
 
     def test_verification_gives_up_after_attempts(self):

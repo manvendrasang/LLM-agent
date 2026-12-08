@@ -11,6 +11,7 @@ from agent.harness.context import (
 )
 from agent.harness.evaluation import Evaluation, assess
 from agent.harness.harness import (
+    STAGES,
     Harness,
     HarnessConfig,
     HarnessResult,
@@ -55,6 +56,7 @@ __all__ = [
     "ResearchPipeline",
     "SPECIALISTS",
     "Source",
+    "STAGES",
     "StaticProvider",
     "StepOutcome",
     "TaskManager",

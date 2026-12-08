@@ -1,7 +1,8 @@
 import json, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from agent.llm_client import (LLMConnectionError, LLMHTTPError, LLMResponseError,
-    LLMTimeoutError, LocalLLMClient)
+    LLMTimeoutError, LocalLLMClient, ToolCall)
+from agent.tools import tool_schemas
 
 
 class MockHandler(BaseHTTPRequestHandler):
@@ -43,6 +44,12 @@ class MockHandler(BaseHTTPRequestHandler):
             try: self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError): pass
         elif MockHandler.mode == "bad_shape": self.respond(200, {"choices": []})
+        elif MockHandler.mode == "tool_call":
+            self.respond(200, {"model": "mock-model", "usage": {},
+                "choices": [{"message": {"content": None, "tool_calls": [
+                    {"id": "call_1", "type": "function",
+                     "function": {"name": "read_file",
+                                  "arguments": '{"path": "a.py"}'}}]}}]})
         elif MockHandler.mode == "delay":
             time.sleep(0.2); self.respond(200, {"model": "mock-model",
                 "choices": [{"message": {"content": "late"}}], "usage": {}})
@@ -90,6 +97,20 @@ class LLMClientTests(unittest.TestCase):
         MockHandler.mode = "bad_logprobs"
         with self.assertRaises(LLMResponseError):
             self.client.chat([{"role": "user", "content": "test"}], logprobs=True)
+
+    def test_native_tool_calls_are_parsed_and_tools_sent(self):
+        MockHandler.mode = "tool_call"
+        result = self.client.chat(
+            [{"role": "user", "content": "test"}], tools=tool_schemas()
+        )
+        self.assertEqual(result.text, "")
+        self.assertEqual(
+            result.tool_calls, (ToolCall("call_1", "read_file", {"path": "a.py"}),)
+        )
+        self.assertEqual(MockHandler.last_request["tool_choice"], "auto")
+        self.assertEqual(
+            MockHandler.last_request["tools"][0]["function"]["name"], "read_file"
+        )
 
     def test_success_discover_model_and_usage(self):
         result = self.client.chat([{"role": "user", "content": "test"}])

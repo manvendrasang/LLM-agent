@@ -29,6 +29,7 @@ from agent.harness.tasks import (
     TaskManager,
 )
 from agent.harness.telemetry import MetricsStore
+from agent.providers import ModelRouter, OpenAICompatibleProvider, ProviderError
 from agent.session_store import SessionStore
 from agent.tools import Workspace
 
@@ -379,6 +380,98 @@ class HarnessIntegrationTests(ArchitectureWorkspace):
         self.assertIsNotNone(metrics)
         self.assertIn("context_tokens", metrics)
         self.assertTrue(any(check.name == "completeness" for check in result.verification.checks))
+
+
+class HarnessRoutingTests(ArchitectureWorkspace):
+    """Per-stage routes, and a context budget taken from the routed window."""
+
+    class Recorder:
+        def __init__(self, text, model):
+            self.text, self.model, self.calls = text, model, []
+
+        def chat(self, messages, **kwargs):
+            self.calls.append(dict(kwargs))
+            return SimpleNamespace(
+                text=self.text,
+                prompt_tokens=2,
+                completion_tokens=2,
+                latency_seconds=0.0,
+                token_logprobs=(),
+            )
+
+    def harness(self, client, **config):
+        return Harness(
+            client,
+            Workspace(self.root),
+            memory=MemoryStore(self.root / "memory.sqlite3"),
+            config=HarnessConfig(**config),
+        )
+
+    def test_a_cheap_model_runs_steps_and_a_large_one_synthesises(self):
+        small = self.Recorder('{"final": "app.py builds the context."}', "qwen2.5-coder-3b")
+        big = self.Recorder("app.py builds the context for the reader.", "qwen2.5-coder-32b")
+        router = ModelRouter(
+            {
+                "small": OpenAICompatibleProvider("small", client=small),
+                "big": OpenAICompatibleProvider("big", client=big),
+            },
+            {"specialist": "small", "synthesise": "big", "repair": "big"},
+            default="small",
+        )
+        result = self.harness(router, run_tests=False, max_steps=2).run(
+            "summarise this project for a new reader"
+        )
+        self.assertTrue(small.calls)
+        self.assertTrue(big.calls)
+        self.assertEqual(result.answer, "app.py builds the context for the reader.")
+        stages = {row["stage"]: row for row in result.routes}
+        self.assertEqual(stages["specialist"]["provider"], "small")
+        self.assertEqual(stages["synthesise"]["provider"], "big")
+
+    def test_the_context_budget_follows_the_routed_window(self):
+        client = self.Recorder('{"final": "x"}', "qwen2.5-coder-32b")
+        harness = self.harness(OpenAICompatibleProvider("local", client=client))
+        self.assertEqual(harness.router.context_window("specialist"), 32768)
+        self.assertEqual(harness.context_budget("specialist"), 16384)
+        self.assertEqual(harness.context_budget("synthesise"), 16384)
+
+    def test_an_explicit_budget_wins_but_is_clamped_to_the_window(self):
+        provider = OpenAICompatibleProvider(
+            "local", client=self.Recorder('{"final": "x"}', "qwen2.5-coder-32b")
+        )
+        self.assertEqual(
+            self.harness(provider, context_tokens=4096).context_budget(), 4096
+        )
+        self.assertEqual(
+            self.harness(provider, context_tokens=10 ** 6).context_budget(),
+            32768 - 700,
+        )
+
+    def test_a_bare_client_gets_the_conservative_window(self):
+        harness = self.harness(SimpleNamespace(chat=lambda messages, **kwargs: None))
+        self.assertEqual(harness.router.context_window("specialist"), 8192)
+        self.assertEqual(harness.context_budget("specialist"), 4096)
+
+    def test_a_configured_route_can_pin_a_model_without_a_second_client(self):
+        client = self.Recorder('{"final": "app.py builds the context."}', "qwen2.5-coder-3b")
+        harness = self.harness(
+            OpenAICompatibleProvider("local", client=client),
+            synthesise=False,
+            run_tests=False,
+            max_steps=2,
+            routes=(("specialist", "local:qwen2.5-coder-32b"),),
+        )
+        harness.run("summarise this project for a new reader")
+        self.assertEqual(client.calls[0]["model"], "qwen2.5-coder-32b")
+        self.assertEqual(harness.context_budget("specialist"), 16384)
+        self.assertIsNone(harness.router.route("synthesise").model)
+
+    def test_an_unknown_route_provider_is_rejected(self):
+        with self.assertRaises(ProviderError):
+            self.harness(
+                OpenAICompatibleProvider("local", client=self.Recorder("x", "m")),
+                routes=(("plan", "ghost:model"),),
+            )
 
 
 if __name__ == "__main__":

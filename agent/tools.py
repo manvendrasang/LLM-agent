@@ -59,6 +59,49 @@ ALLOWED_GIT_SUBCOMMANDS = frozenset(
 )
 ALLOWED_MAKE_TARGETS = frozenset({"test", "eval-offline"})
 
+# Test and check runners for other ecosystems. Running the project's own suite
+# is the loop's job, so these need no extra permission, but the shape is
+# checked: `npm test` is the suite, `npm install` runs arbitrary scripts and
+# `cargo fmt` rewrites files outside the write path, so both stay out.
+ALLOWED_TEST_PROGRAMS = frozenset(
+    {"cargo", "go", "node", "npm", "pnpm", "pytest", "yarn"}
+)
+TEST_SUBCOMMANDS = {
+    "cargo": frozenset({"test", "check", "build", "clippy"}),
+    "go": frozenset({"test", "build", "vet"}),
+}
+
+
+def test_command_allowed(argv: list[str]) -> bool:
+    """Whether an argv runs a project's tests/checks rather than a script."""
+    program = Path(argv[0]).name
+    rest = argv[1:]
+    if program == "pytest":
+        return True
+    if program in {"python", "python3"}:
+        # Already allowed as python3; named here so the predicate answers the
+        # same question for both spellings of a test run.
+        return (
+            len(rest) > 1
+            and rest[0] == "-m"
+            and rest[1] in {"pytest", "unittest", "tox", "nox"}
+        )
+    if program == "node":
+        return bool(rest) and rest[0] == "--test"
+    if program in {"npm", "pnpm", "yarn"}:
+        if rest[:1] == ["test"]:
+            return True
+        return (
+            len(rest) > 1
+            and rest[0] == "run"
+            and (rest[1] == "test" or rest[1].startswith("test:"))
+        )
+    names = TEST_SUBCOMMANDS.get(program)
+    # Skip flags, so `cargo --color never test` still counts as a test run.
+    return bool(names) and any(
+        token in names for token in rest if not token.startswith("-")
+    )
+
 BINARY_SUFFIXES = frozenset(
     {
         ".bin", ".db", ".gguf", ".jpg", ".jpeg", ".png", ".gif", ".webp",
@@ -145,8 +188,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     _spec(
         "run_command",
-        "Run one allowlisted command (python3, git status/diff/log/show, "
-        "make test). No shell; output is captured.",
+        "Run the project's tests (make test, pytest, npm test, cargo test, go "
+        "test), python3, or a read-only git command. No shell; output is "
+        "captured.",
         {
             "command": {"type": "string"},
             "timeout": {"type": "number"},
@@ -165,6 +209,21 @@ SEARCH_REPO_SPEC = _spec(
 
 def format_tools(specs: tuple[ToolSpec, ...] = TOOL_SPECS) -> str:
     return "\n".join(spec.prompt_line() for spec in specs)
+
+
+def tool_schemas(specs: tuple[ToolSpec, ...] = TOOL_SPECS) -> list[dict]:
+    """The specs in the OpenAI/ChatCompletions ``tools`` shape."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            },
+        }
+        for spec in specs
+    ]
 
 
 class Workspace:
@@ -401,12 +460,19 @@ class Workspace:
             raise ToolError("command must not be empty")
 
         program = Path(argv[0]).name
-        # The base allowlist is the floor; a policy may widen it per run.
+        # The base allowlist is the floor; a policy may widen it per run, and a
+        # test runner is accepted in its test/check shape only.
         extra = self.policy.extra_programs if self.policy is not None else ()
-        if program not in ALLOWED_PROGRAMS and program not in extra:
+        if (
+            program not in ALLOWED_PROGRAMS
+            and program not in extra
+            and not test_command_allowed(argv)
+        ):
             raise ToolError(
                 f"{program!r} is not allowlisted; allowed: "
-                f"{', '.join(sorted(ALLOWED_PROGRAMS | set(extra)))}"
+                f"{', '.join(sorted(ALLOWED_PROGRAMS | ALLOWED_TEST_PROGRAMS | set(extra)))}"
+                " (test/check runs of pytest, npm/pnpm/yarn, cargo and go are "
+                "accepted). Add another program with --allow-program."
             )
         if self.policy is not None:
             try:

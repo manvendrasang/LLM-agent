@@ -7,6 +7,7 @@ A local coding model assistant running GGUF models via llama.cpp. Stdlib-only Py
 | Path | Responsibility |
 |---|---|
 | `agent/llm_client.py` | Sync `/v1/chat/completions` over urllib, stdlib only |
+| `agent/providers.py` | `ModelProvider` interface, capability registry, per-stage router, OpenAI-compatible adapters |
 | `agent/task_store.py` | SQLite task records (queued/running/completed/failed) + JSON checkpoints |
 | `agent/runner.py` | Drives stored tasks through model calls, checkpointing every step |
 | `agent/chat.py` | Streaming chat turns with budgeted context window and per-turn timings |
@@ -70,6 +71,108 @@ Check: `curl -s http://127.0.0.1:8080/v1/models`
 Environment vars:
 - `LLM_BASE_URL` — default `http://127.0.0.1:8080`
 - `LLM_MODEL` — auto-discovered from `/v1/models`
+- `LLM_API_KEY` — bearer token, only needed for a hosted OpenAI-compatible API
+
+Swap the host or model without touching code: `--provider {local,ollama,openai}`
+selects the adapter on `agent.chat`, `agent.webapp` and `agent.harness`; `--model`
+pins a served model, and the web chat's model picker switches it per conversation.
+
+## Install
+
+Stdlib only, so nothing is fetched at install time:
+
+```bash
+python3 -m pip install --user .   # or: pipx install .
+agent doctor                     # Python, llama-server, GGUF, model server
+agent ui                         # same as make ui
+agent "add a clamp helper to agent/tools.py and a test"
+agent-ui                         # the browser UI on its own
+```
+
+`agent` is the multiplexer: `agent chat`, `agent harness`, `agent doctor`, and
+the bare `agent TASK` runs the coding loop. `agent-ui` starts the browser UI.
+
+## Configuration
+
+Defaults can live in `agent.json` at the project root (or the file named by
+`--config PATH` / `$LLM_AGENT_CONFIG`). Every key is optional and a command-line
+flag always wins:
+
+```json
+{
+  "root": ".",
+  "provider": "local",
+  "base_url": "http://127.0.0.1:8080",
+  "model": "qwen2.5-coder-3b",
+  "model_path": "models/gguf/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+  "gpu_layers": 99,
+  "port": 8765,
+  "max_steps": 8,
+  "verify": "make test",
+  "approve_writes": false
+}
+```
+
+
+Every key is honoured by the CLI and the UI, and means the same thing in both:
+
+- `root`, `db`, `provider`, `base_url`, `model`, `model_path`, `model_port`,
+  `gpu_layers`, `context_tokens`, `port`, `host`, `max_steps`, `temperature`,
+  `max_tokens`, `timeout` — storage, connection and budget defaults.
+- `verify` — the command run after the agent's final answer.
+- `approve_writes` — ask before each write in the UI.
+- `read_only`, `allow_write`, `deny`, `allow_programs` — the tool policy: no
+  writes at all, write globs, denied globs, and extra command programs. The
+  three glob/program keys take a string or a list of strings.
+- `audit`, `trace` — a JSONL tool-call log and a JSONL run trace.
+
+Unknown keys are an error rather than a silent typo. `agent doctor` checks the
+same settings a run needs before it starts: Python 3.10+, `llama-server` on
+PATH, the GGUF file, and a `/v1/models` answer.
+
+## The Coding Agent
+
+`agent.agent_loop.CodingAgent` is the single tool loop. It is what the CLI runs,
+what the browser's **Agent** tab streams, and what each harness specialist step
+runs — the harness supplies its own prompt and tool allowlist instead of keeping
+a second copy of the loop.
+
+- **Protocol** — one JSON action per turn. A host that supports native tool
+  calling gets the schemas on the first turn and may answer with `tool_calls`;
+  anything else falls back to `{"tool": ..., "arguments": ...}` in prose.
+- **Budget** — `max_steps` tool steps, plus a turn budget of `2 * max_steps` so
+  a correction or a repeated call costs a turn, never a step. A run that keeps
+  answering without doing the work ends unfinished instead of being believed.
+- **Checkpoints** — every turn is saved to the task store, so `--task-id` (CLI)
+  or **Resume** (UI) continues an interrupted run where it stopped.
+- **Verification** — `--verify "make test"` runs the command and feeds the first
+error back; the UI has the same field.
+- **Commands** — `run_command` accepts a project's own tests without extra
+  permission: `make test`, `pytest`, `npm`/`pnpm`/`yarn test`,
+  `cargo {test,check,build,clippy}` and `go {test,build,vet}`, plus `python3`
+  and read-only `git`. Anything else is opt-in per run: `--allow-program ruff`
+  on the CLI, or `"allow_programs": ["ruff"]` in the config file. The runner's
+  shape is checked, so `npm install`, `cargo fmt` and `cargo publish` stay
+  refused even when `npm` or `cargo` is available for tests.
+
+### Browser run panel
+
+The **Agent** tab streams every step and its output. Three additions sit on top
+of the loop:
+
+- **Approval** — with *Ask before each write* checked, a `write_file` pauses and
+  the page shows the unified diff with **Approve write**, **Approve all** and
+  **Deny**. A denial goes back to the model as a refused tool call, not a crash.
+- **Diff** — every write is shown as a `difflib` unified diff, live and again at
+  the end of the run.
+- **Revert** — each run records the files it wrote (and their previous content)
+  in `state/agent-changes/<task_id>.json`; **Revert** restores them or deletes
+  the ones the run created.
+- **Resume / Stop** — a checkpointed run can be resumed from the run list; Stop
+  cancels between steps and keeps the checkpoint.
+
+The harness keeps its own plan/verify pipeline but runs every specialist step
+through the same loop, so protocol fixes and budget rules apply in both places.
 
 ## Test Suite
 

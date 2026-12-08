@@ -22,8 +22,16 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
-from agent.agent_loop import Action, parse_action
-from agent.llm_client import LocalLLMClient
+from agent.agent_loop import CodingAgent
+from agent.providers import (
+    PROVIDER_PRESETS,
+    DirectClientProvider,
+    ModelRouter,
+    add_provider_argument,
+    build_provider,
+    parse_route,
+    provider_from_args,
+)
 from agent.security import Policy
 from agent.tools import Workspace
 from agent.trace import Tracer
@@ -83,17 +91,43 @@ from agent.harness.verify import (
 DEFAULT_MEMORY_DB = "state/harness.sqlite3"
 DEFAULT_CONTEXT_CHARS = 24_000
 
+# Routing stages: what a run asks a model for. One specialist step, the final
+# synthesis, and the repair rewrite.
+STAGE_STEP = "specialist"
+STAGE_SYNTHESISE = "synthesise"
+STAGE_REPAIR = "repair"
+STAGES: tuple[str, ...] = (STAGE_STEP, STAGE_SYNTHESISE, STAGE_REPAIR)
+
 
 @dataclass(frozen=True)
 class HarnessConfig:
     max_steps: int = 8
     max_replans: int = 1
-    context_tokens: int = 4000
+    # Retrieved-context budget in tokens. Zero derives it from the routed
+    # model's context window, so a larger model gets a larger budget for free.
+    context_tokens: int = 0
+    # Share of the context window offered to retrieved context; the rest is
+    # the system prompt, the conversation and the reserved reply.
+    context_share: float = 0.5
     observation_chars: int = 3000
     temperature: float = 0.2
     max_tokens: int = 700
     synthesise: bool = True
     run_tests: bool = True
+    # stage -> "provider[:model]". An unlisted stage uses the harness's own
+    # client, so the default is one model for every stage.
+    routes: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not 0 < self.context_share <= 1:
+            raise ValueError("context_share must be between 0 and 1")
+        if self.context_tokens < 0:
+            raise ValueError("context_tokens must not be negative")
+        for stage, spec in self.routes:
+            if not stage or not spec:
+                raise ValueError(
+                    "routes must be (stage, 'provider[:model]') pairs"
+                )
 
 
 @dataclass(frozen=True)
@@ -125,10 +159,27 @@ class HarnessResult:
     task_id: str = ""
     context_tokens: int = 0
     metrics: dict | None = None
+    routes: tuple[dict, ...] = ()
 
     @property
     def completed(self) -> bool:
         return self.evaluation.task_completed
+
+
+class _ChatAdapter:
+    """Presents the harness's routed chat function as a loop client.
+
+    ``CodingAgent`` takes an object with ``chat``; the harness routes by stage,
+    so this adapter carries the already-routed callable. It deliberately does
+    not accept ``tools``: a specialist step keeps using the text protocol its
+    prompt describes.
+    """
+
+    def __init__(self, chat) -> None:
+        self._chat = chat
+
+    def chat(self, messages, **options):
+        return self._chat(messages, **options)
 
 
 class SpecialistRunner:
@@ -136,11 +187,13 @@ class SpecialistRunner:
 
     def __init__(
         self,
-        client,
+        chat,
         registry: ToolRegistry,
         config: HarnessConfig,
     ) -> None:
-        self.client = client
+        # A callable rather than a client: the harness owns which stage this
+        # loop runs as, so the model behind it is a routing decision.
+        self._chat = chat
         self.registry = registry
         self.config = config
 
@@ -195,100 +248,69 @@ Rules:
         plan: Plan,
         context: str = "",
     ) -> StepOutcome:
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": self._system(
-                    specialist=specialist,
-                    step=step,
-                    goal=goal,
-                    plan=plan,
-                    context=context,
-                ),
-            },
-            {"role": "user", "content": f"Begin step {step.index}: {step.title}."},
-        ]
-        tools: list[str] = []
-        invalid = 0
-        tokens = 0
         budget = min(specialist.max_steps, self.config.max_steps)
-
-        for turn in range(budget):
-            if turn == budget - 1:
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "This is your last turn. Reply now with one "
-                        '{"final": "..."} object; do not call another tool.',
-                    }
-                )
-            response = self.client.chat(
-                messages,
-                temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
+        # One loop for both surfaces: the harness step is the same action loop
+        # the CLI agent runs, with this step's prompt, tool allowlist and no
+        # answer guards (the harness verifies the final deliverable itself).
+        agent = CodingAgent(
+            self.registry.workspace,
+            _ChatAdapter(self._chat),
+            max_steps=budget,
+            temperature=self.config.temperature,
+            max_tokens=self.config.max_tokens,
+            seed=None,
+            system_prompt=self._system(
+                specialist=specialist,
+                step=step,
+                goal=goal,
+                plan=plan,
+                context=context,
+            ),
+            observation_chars=self.config.observation_chars,
+            max_context_chars=DEFAULT_CONTEXT_CHARS,
+            tool_runner=lambda name, arguments: self.registry.call(
+                name, arguments, allowed=specialist.tools
+            ),
+            answer_checks=(),
+            observation_format=lambda name, result: (
+                f"Observation ({name}):\n"
+                f"{result.output[: self.config.observation_chars]}"
+            ),
+            final_nudge=(
+                "This is your last turn. Reply now with one "
+                '{"final": "..."} object; do not call another tool.'
+            ),
+            max_invalid=2,
+        )
+        result = agent.run(f"Begin step {step.index}: {step.title}.")
+        tools = tuple(
+            item.tool
+            for item in result.steps
+            if item.kind == "tool" and item.tool
+        )
+        answer = result.answer.strip()
+        if answer:
+            return StepOutcome(
+                step=step,
+                answer=answer,
+                ok=True,
+                tools=tools,
+                tokens=result.tokens,
             )
-            tokens += int(getattr(response, "completion_tokens", 0) or 0)
-            tokens += int(getattr(response, "prompt_tokens", 0) or 0)
-            reply = response.text
-            action: Action = parse_action(reply)
-            if action.kind == "tool" and action.tool:
-                result = self.registry.call(
-                    action.tool, action.arguments, allowed=specialist.tools
-                )
-                tools.append(action.tool)
-                messages.append({"role": "assistant", "content": reply})
-                observation = result.output[: self.config.observation_chars]
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": f"Observation ({action.tool}):\n{observation}",
-                    }
-                )
-                self._trim(messages)
-                continue
-            if action.kind == "final" and action.text.strip():
-                return StepOutcome(
-                    step=step,
-                    answer=action.text.strip(),
-                    ok=True,
-                    tools=tuple(tools),
-                    tokens=tokens,
-                )
-            invalid += 1
-            messages.append({"role": "assistant", "content": reply})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "Reply with exactly one JSON object: either "
-                    '{"tool": "...", "arguments": {...}} or {"final": "..."}.',
-                }
-            )
-            self._trim(messages)
-            if invalid >= 2:
-                return StepOutcome(
-                    step=step,
-                    answer="",
-                    ok=False,
-                    tools=tuple(tools),
-                    failure="model did not follow the JSON protocol",
-                    tokens=tokens,
-                )
+        invalid = sum(1 for item in result.steps if item.kind == "invalid")
+        failure = (
+            "model did not follow the JSON protocol"
+            if invalid >= 2
+            else f"step budget of {budget} model turns exhausted"
+        )
         return StepOutcome(
             step=step,
             answer="",
             ok=False,
-            tools=tuple(tools),
-            failure=f"step budget of {budget} model turns exhausted",
-            tokens=tokens,
+            tools=tools,
+            failure=failure,
+            tokens=result.tokens,
         )
-
-    def _trim(self, messages: list[dict[str, str]]) -> None:
-        total = sum(len(message["content"]) for message in messages)
-        while total > DEFAULT_CONTEXT_CHARS and len(messages) > 3:
-            # Drop the oldest observation exchange, never the system prompt or
-            # the newest turn.
-            del messages[1:3]
-            total = sum(len(message["content"]) for message in messages)
 
 
 class Harness:
@@ -330,12 +352,57 @@ class Harness:
             index=index,
             tracer=tracer,
         )
-        self.runner = SpecialistRunner(client, self.registry, self.config)
+        self.router = self._build_router(client)
+        self.runner = SpecialistRunner(
+            self._chat_for(STAGE_STEP), self.registry, self.config
+        )
         self._source_count = 0
 
     def _emit(self, kind: str, **payload) -> None:
         if self.on_event is not None:
             self.on_event(kind, payload)
+
+    # -- routing -------------------------------------------------------
+
+    def _build_router(self, client) -> ModelRouter:
+        """One router over the caller's client plus any configured routes."""
+        if isinstance(client, ModelRouter):
+            return client
+        if hasattr(client, "capabilities") and hasattr(client, "models"):
+            provider = client
+        else:
+            provider = DirectClientProvider(client)
+        name = getattr(provider, "name", "") or "local"
+        router = ModelRouter({name: provider}, default=name)
+        for stage, spec in self.config.routes:
+            route = parse_route(spec)
+            if route.provider not in router.providers:
+                # A named preset is built on demand, so one client can be
+                # joined by a second host; an unknown name is an error there.
+                router.register(
+                    build_provider(route.provider, model=route.model),
+                    name=route.provider,
+                )
+            router.assign(stage, route)
+        return router
+
+    def _chat_for(self, stage: str):
+        def chat(messages, **options):
+            return self.router.chat(stage, messages, **options)
+
+        return chat
+
+    def context_budget(self, stage: str = STAGE_STEP) -> int:
+        """Retrieved-context budget for a stage, from the routed model's window.
+
+        An explicit ``context_tokens`` still wins, but never beyond what the
+        model can hold: the reserved reply is subtracted from the window first.
+        """
+        window = self.router.context_window(stage)
+        ceiling = max(1, window - self.config.max_tokens)
+        if self.config.context_tokens:
+            return max(1, min(self.config.context_tokens, ceiling))
+        return max(1, min(int(window * self.config.context_share), ceiling))
 
     # -- context -------------------------------------------------------
 
@@ -374,7 +441,7 @@ class Harness:
         plan = self.context_planner.plan(
             f"{goal} {step.instruction}",
             intent,
-            total_tokens=self.config.context_tokens,
+            total_tokens=self.context_budget(STAGE_STEP),
             reserve_tokens=self.config.max_tokens,
         )
         return self.context_builder.build(
@@ -419,7 +486,8 @@ commands run, test outcomes, citations). Do not invent anything that is not in
 the work above; if a step failed, say so plainly. Use Markdown headings only
 when they help."""
         try:
-            response = self.client.chat(
+            response = self.router.chat(
+                STAGE_SYNTHESISE,
                 [
                     {
                         "role": "system",
@@ -480,7 +548,8 @@ python block valid standalone Python (or label it as text). Use only project
 symbols and call signatures that actually exist in the workspace; do not invent
 arguments or APIs. Keep the verified content and do not add new claims."""
         try:
-            response = self.client.chat(
+            response = self.router.chat(
+                STAGE_REPAIR,
                 [
                     {
                         "role": "system",
@@ -509,8 +578,10 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             budget={
                 "max_steps": self.config.max_steps,
                 "max_replans": self.config.max_replans,
-                "context_tokens": self.config.context_tokens,
+                "context_tokens": self.context_budget(STAGE_STEP),
+                "context_window": self.router.context_window(STAGE_STEP),
                 "max_tokens": self.config.max_tokens,
+                "routes": dict(self.config.routes),
             },
         )
         metrics = Metrics()
@@ -785,6 +856,7 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             task_id=task.task_id,
             context_tokens=sum(o.context_tokens for o in outcomes),
             metrics=metrics.as_dict(),
+            routes=tuple(self.router.describe()),
         )
 
 
@@ -817,6 +889,14 @@ def format_result(result: HarnessResult, *, show_plan: bool = True) -> str:
     lines.append(
         f"Task: {result.task_id or '?'} | context tokens: {result.context_tokens}"
     )
+    if result.routes:
+        lines.append(
+            "Routing: "
+            + ", ".join(
+                f"{row['stage']}={row['provider']}:{row['model']}"
+                for row in result.routes
+            )
+        )
     lines.append("Verification: " + result.verification.summary())
     lines.append(
         f"Evaluation: completed={result.evaluation.task_completed} "
@@ -842,10 +922,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--base-url", default=None, help="model server URL")
     parser.add_argument("--model", default=None, help="model name advertised by the server")
+    add_provider_argument(parser)
     parser.add_argument("--max-steps", type=int, default=8, help="model turns per step")
     parser.add_argument(
-        "--context-tokens", type=int, default=4000,
-        help="token budget for retrieved context (default: 4000)",
+        "--context-tokens", type=int, default=0,
+        help="token budget for retrieved context (default: derived from the "
+        "routed model's window)",
+    )
+    parser.add_argument(
+        "--route", action="append", default=[], metavar="STAGE=PROVIDER[:MODEL]",
+        help="route one stage (specialist, synthesise, repair) to a provider "
+        "and model; repeatable",
     )
     parser.add_argument("--max-replans", type=int, default=1, help="corrective steps per run")
     parser.add_argument("--no-tests", action="store_true", help="do not run the test suite")
@@ -907,18 +994,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     policy = Policy(read_only=args.read_only) if args.read_only else None
     workspace = Workspace(args.root, policy=policy)
     tracer = Tracer(args.trace) if args.trace else None
-    client_kwargs = {}
-    if args.base_url:
-        client_kwargs["base_url"] = args.base_url
-    if args.model:
-        client_kwargs["model"] = args.model
-    client = LocalLLMClient(**client_kwargs)
+    client = provider_from_args(args)
+    routes: list[tuple[str, str]] = []
+    for item in args.route:
+        stage, _, spec = item.partition("=")
+        if not stage.strip() or not spec.strip():
+            print(
+                f"error: --route needs STAGE=PROVIDER[:MODEL], got {item!r}",
+                file=sys.stderr,
+            )
+            return 2
+        spec_provider = parse_route(spec.strip()).provider
+        if spec_provider != args.provider and spec_provider not in PROVIDER_PRESETS:
+            print(
+                f"error: --route {item!r} names unknown provider "
+                f"{spec_provider!r}; known: "
+                f"{', '.join(sorted(set(PROVIDER_PRESETS) | {args.provider}))}",
+                file=sys.stderr,
+            )
+            return 2
+        routes.append((stage.strip(), spec.strip()))
     config = HarnessConfig(
         max_steps=args.max_steps,
         max_replans=args.max_replans,
         context_tokens=args.context_tokens,
         synthesise=not args.no_synthesis,
         run_tests=not args.no_tests,
+        routes=tuple(routes),
     )
     harness = Harness(
         client,
@@ -960,6 +1062,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         for check in result.verification.checks
                     ],
                     "evaluation": result.evaluation.as_dict(),
+                    "routes": list(result.routes),
                 },
                 indent=2,
             )

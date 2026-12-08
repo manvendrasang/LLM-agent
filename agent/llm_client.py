@@ -36,6 +36,28 @@ class LLMResponseError(LLMClientError):
 
 
 @dataclass(frozen=True)
+class ServedModel:
+    """One model the host advertises, with the window it is served at.
+
+    ``context_window`` is what the server will accept right now, which can be
+    smaller than the model's trained maximum: llama.cpp exposes both as
+    ``meta.n_ctx`` and ``meta.n_ctx_train``.
+    """
+
+    id: str
+    context_window: int | None = None
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One function call the model asked for in a native ``tool_calls`` reply."""
+
+    id: str
+    name: str
+    arguments: dict
+
+
+@dataclass(frozen=True)
 class LLMResponse:
     text: str
     model: str
@@ -44,6 +66,9 @@ class LLMResponse:
     total_tokens: int | None
     latency_seconds: float
     token_logprobs: tuple[float, ...] = ()
+    # Empty for a text reply: a host that ignores ``tools`` answers in prose,
+    # and the caller falls back to its own text protocol.
+    tool_calls: tuple[ToolCall, ...] = ()
 
 
 def _validate_messages(messages: list[dict[str, str]]) -> None:
@@ -75,6 +100,17 @@ def _validate_seed(seed: int | None) -> None:
         raise ValueError("seed must be a non-negative integer")
 
 
+def _served_window(entry: dict[str, Any]) -> int | None:
+    """The context the host serves a model at, when it reports one."""
+    for block in (entry.get("meta"), entry):
+        if not isinstance(block, dict):
+            continue
+        value = block.get("n_ctx")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
 def _parse_logprobs(block: Any) -> tuple[float, ...]:
     """Token logprobs from an OpenAI-shaped ``logprobs`` block."""
     if block is None:
@@ -95,6 +131,41 @@ def _parse_logprobs(block: Any) -> tuple[float, ...]:
             raise LLMResponseError("logprobs entry has no numeric logprob")
         values.append(float(value))
     return tuple(values)
+
+
+def _parse_tool_calls(block: Any) -> tuple[ToolCall, ...]:
+    """Native ``tool_calls`` from an OpenAI-shaped message, tolerantly parsed."""
+    if block is None:
+        return ()
+    if not isinstance(block, list):
+        raise LLMResponseError("tool_calls is not a list")
+
+    calls: list[ToolCall] = []
+    for position, entry in enumerate(block):
+        function = entry.get("function") if isinstance(entry, dict) else None
+        if not isinstance(function, dict):
+            raise LLMResponseError("tool_calls entry has no function")
+        name = function.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise LLMResponseError("tool_calls entry has no function name")
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            # The wire format is a JSON string; some hosts send an object.
+            try:
+                arguments = json.loads(arguments) if arguments.strip() else {}
+            except json.JSONDecodeError:
+                arguments = {}
+        if not isinstance(arguments, dict):
+            arguments = {}
+        value = entry.get("id")
+        calls.append(
+            ToolCall(
+                id=value if isinstance(value, str) and value else f"call_{position}",
+                name=name.strip(),
+                arguments=dict(arguments),
+            )
+        )
+    return tuple(calls)
 
 
 def _token_count(usage: dict[str, Any], key: str) -> int | None:
@@ -138,6 +209,7 @@ class LocalLLMClient:
         base_url: str | None = None,
         model: str | None = None,
         timeout_seconds: float = 60.0,
+        api_key: str | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
@@ -149,24 +221,36 @@ class LocalLLMClient:
         ).rstrip("/")
         self.model = model or os.environ.get("LLM_MODEL", "")
         self.timeout_seconds = timeout_seconds
+        # Local servers need no credential; a hosted OpenAI-compatible API does.
+        self.api_key = api_key or os.environ.get("LLM_API_KEY", "")
         self._token_cache: dict[str, int] = {}
         self._token_cache_limit = 512
 
-    def _resolve_model(self) -> str:
-        if self.model:
-            return self.model
+    def _headers(
+        self, accept: str = "application/json", *, json_body: bool = False
+    ) -> dict[str, str]:
+        headers = {"Accept": accept}
+        if json_body:
+            headers["Content-Type"] = "application/json"
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
-        # Ask the server for its actual model identifier instead of
-        # assuming that an alias is configured.
+    def model_entries(self, timeout: float | None = None) -> list[ServedModel]:
+        """The advertised models, each with the window it is served at.
+
+        ``timeout`` overrides the client's own, so a status probe can stay
+        short without a second HTTP path for discovery.
+        """
         request = Request(
             f"{self.base_url}/v1/models",
-            headers={"Accept": "application/json"},
+            headers=self._headers(),
             method="GET",
         )
         try:
             with _http_request(
                 request,
-                timeout=self.timeout_seconds,
+                timeout=self.timeout_seconds if timeout is None else timeout,
                 label="Model discovery",
             ) as response:
                 data = json.loads(response.read().decode("utf-8"))
@@ -181,12 +265,29 @@ class LocalLLMClient:
                 "Model discovery returned no models in the data field"
             )
 
-        model_id = models[0].get("id") if isinstance(models[0], dict) else None
-        if not isinstance(model_id, str) or not model_id:
+        entries = [
+            ServedModel(entry["id"], _served_window(entry))
+            for entry in models
+            if isinstance(entry, dict)
+            and isinstance(entry.get("id"), str)
+            and entry.get("id")
+        ]
+        if not entries:
             raise LLMResponseError("Model discovery returned an invalid model ID")
+        return entries
 
-        self.model = model_id
-        return model_id
+    def list_models(self, timeout: float | None = None) -> list[str]:
+        """Model identifiers the server advertises, in its own order."""
+        return [entry.id for entry in self.model_entries(timeout=timeout)]
+
+    def _resolve_model(self) -> str:
+        if self.model:
+            return self.model
+
+        # Ask the server for its actual model identifier instead of
+        # assuming that an alias is configured.
+        self.model = self.list_models()[0]
+        return self.model
 
     def chat(
         self,
@@ -196,12 +297,15 @@ class LocalLLMClient:
         max_tokens: int = 256,
         logprobs: bool = False,
         seed: int | None = None,
+        model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
     ) -> LLMResponse:
         _validate_messages(messages)
         _validate_generation(temperature, max_tokens)
         _validate_seed(seed)
 
-        model = self._resolve_model()
+        model = model or self._resolve_model()
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -212,10 +316,13 @@ class LocalLLMClient:
             payload["logprobs"] = True
         if seed is not None:
             payload["seed"] = seed
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice or "auto"
         request = Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(json_body=True),
             method="POST",
         )
 
@@ -235,7 +342,11 @@ class LocalLLMClient:
 
         try:
             choice = data["choices"][0]
-            text = choice["message"]["content"]
+            # A tool-calling reply legitimately has no prose: ``content`` is
+            # null and the call itself is in ``tool_calls``.
+            text = choice["message"].get("content")
+            if text is None:
+                text = ""
             usage = data.get("usage", {})
             response_model = data.get("model", model)
 
@@ -255,6 +366,11 @@ class LocalLLMClient:
                 latency_seconds=latency,
                 # llama-server and the OpenAI API put logprobs on the choice.
                 token_logprobs=_parse_logprobs(choice.get("logprobs")),
+                tool_calls=_parse_tool_calls(
+                    choice["message"].get("tool_calls")
+                    if isinstance(choice.get("message"), dict)
+                    else None
+                ),
             )
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMResponseError(
@@ -265,7 +381,7 @@ class LocalLLMClient:
         request = Request(
             f"{self.base_url}{path}",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(json_body=True),
             method="POST",
         )
         with _http_request(
@@ -324,6 +440,7 @@ class LocalLLMClient:
         max_tokens: int = 256,
         logprobs: bool = False,
         seed: int | None = None,
+        model: str | None = None,
     ) -> ChatStream:
         """Start a streaming completion; iterate it to receive text deltas."""
         _validate_messages(messages)
@@ -336,6 +453,7 @@ class LocalLLMClient:
             max_tokens=max_tokens,
             logprobs=logprobs,
             seed=seed,
+            model=model,
         )
 
 
@@ -355,6 +473,7 @@ class ChatStream:
         max_tokens: int,
         logprobs: bool = False,
         seed: int | None = None,
+        model: str | None = None,
     ) -> None:
         self._client = client
         self._messages = messages
@@ -362,6 +481,7 @@ class ChatStream:
         self._max_tokens = max_tokens
         self._logprobs = logprobs
         self._seed = seed
+        self._model = model
 
         self.text = ""
         self.token_logprobs: tuple[float, ...] = ()
@@ -417,7 +537,7 @@ class ChatStream:
         self._started = True
 
         client = self._client
-        model = client._resolve_model()
+        model = self._model or client._resolve_model()
         self.model = model
         payload: dict[str, Any] = {
             "model": model,
@@ -433,10 +553,7 @@ class ChatStream:
         request = Request(
             f"{client.base_url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream",
-            },
+            headers=client._headers("text/event-stream", json_body=True),
             method="POST",
         )
 
