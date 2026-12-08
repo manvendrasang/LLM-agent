@@ -174,6 +174,29 @@ of the loop:
 The harness keeps its own plan/verify pipeline but runs every specialist step
 through the same loop, so protocol fixes and budget rules apply in both places.
 
+## Benchmarks
+
+The eval suites write a JSON record of every run to
+`benchmark_results/phase0/`: repository commit and dirty files, dataset digest,
+index revision, model id, quantization, context window, temperature, seed, token
+budgets, one row per case, and aggregates. `unique_cases` and `executions` are
+reported separately, so a `--repeat` run is not mistaken for more tasks.
+
+```bash
+make index-measure      # snapshot HEAD and rebuild the measurement index
+make index-status       # its source revision, and whether it is stale
+make measure            # chat evals against this repository
+make eval-chat-unindexed  # the same suite with retrieval off
+make eval-chat-gating   # ungated and gated at confidence 0.55
+make eval-live          # four real tasks at temperature 0.0, seed 42
+```
+
+A chat case whose answer needs the repository is only measured when the run has
+an index; otherwise it is reported as not measurable rather than as a model
+failure. `python3 -m agent.evals --help` and `python3 -m agent.live_evals --help`
+list `--results`, `--temperature` and `--seed`. `PHASE_0_REPORT.md` documents the
+baseline these commands produced.
+
 ## Test Suite
 
 ```bash

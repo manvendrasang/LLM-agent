@@ -40,6 +40,22 @@ class LiveCaseFileTests(unittest.TestCase):
             parse_case({"id": "x", "task": "t", "max_steps": 0})
 
 
+class RecordingClient:
+    """A scripted model that remembers the decoding settings it was sent."""
+
+    def __init__(self, replies):
+        self.inner = ScriptedClient(replies)
+        self.settings = []
+
+    def chat(self, messages, *, temperature=0.0, max_tokens=256, seed=None, **rest):
+        self.settings.append(
+            {"temperature": temperature, "seed": seed, "max_tokens": max_tokens}
+        )
+        return self.inner.chat(
+            messages, temperature=temperature, max_tokens=max_tokens, seed=seed
+        )
+
+
 class RunCaseTests(unittest.TestCase):
     def _case(self, **overrides):
         fields = {
@@ -78,6 +94,27 @@ class RunCaseTests(unittest.TestCase):
         report = format_outcomes([outcome])
         self.assertIn("answer: nothing to do", report)
         self.assertIn("passed 0", report)
+
+    def test_temperature_and_seed_reach_the_inference_request(self):
+        # The defect Phase 0 fixes: --temperature was parsed and dropped, so
+        # every "temperature comparison" ran at the CodingAgent default.
+        client = RecordingClient(['{"final": "nothing to do"}'])
+
+        run_case(self._case(), client, temperature=0.35, seed=7)
+
+        self.assertEqual(client.settings[0]["temperature"], 0.35)
+        self.assertEqual(client.settings[0]["seed"], 7)
+
+    def test_the_outcome_records_the_decoding_it_ran_at(self):
+        client = RecordingClient(['{"final": "nothing to do"}'])
+
+        outcome = run_case(
+            self._case(), client, temperature=0.2, seed=11, max_tokens=128
+        )
+
+        self.assertEqual(outcome.temperature, 0.2)
+        self.assertEqual(outcome.seed, 11)
+        self.assertEqual(outcome.max_tokens, 128)
 
     def test_max_steps_override_reaches_the_loop(self):
         client = ScriptedClient(

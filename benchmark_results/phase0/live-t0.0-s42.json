@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "suite": "live-agent-evals",
+  "generated_at": "2026-12-08T18:15:51+00:00",
+  "repository": {
+    "root": "/home/harryoscorn/Projects/LLM/LLM-agent",
+    "available": true,
+    "commit": "d049a593f7f31b819b83d2fe612104ba4324b23f",
+    "branch": "master",
+    "dirty": true,
+    "changed_files": [
+      "Makefile",
+      "agent/evals.py",
+      "agent/live_evals.py",
+      "agent/llm_client.py",
+      "evals/cases.json",
+      "tests/test_evals.py",
+      "tests/test_live_evals.py",
+      "agent/benchmark.py",
+      "benchmark_results/phase0/",
+      "tests/test_benchmark.py"
+    ]
+  },
+  "dataset": {
+    "path": "evals/agent_live_cases.json",
+    "exists": true,
+    "sha256": "38bea24aeb32b9ff8716d4054d4bdd80a4ac7fdfa0c5b35b369693898d34752e",
+    "bytes": 2399,
+    "unique_cases": 4
+  },
+  "unique_cases": 4,
+  "executions": 4,
+  "decoding": {
+    "temperature": 0.0,
+    "seed": 42,
+    "max_tokens": 384,
+    "context_tokens": null,
+    "max_steps": null
+  },
+  "model": {
+    "id": "qwen2.5-coder-3b",
+    "base_url": "http://127.0.0.1:8080",
+    "family": "qwen",
+    "quantization": "Q4_K - Medium",
+    "declared_context_window": 32768,
+    "served_context_window": 8192,
+    "declared_max_output_tokens": 8192
+  },
+  "index": {
+    "enabled": false
+  },
+  "aggregate": {
+    "unique_cases": 4,
+    "executions": 4,
+    "passed": 2,
+    "failed": 2,
+    "pass_rate": 0.5,
+    "steps_mean": 4.25,
+    "tool_calls_mean": 3.75,
+    "p50_ms": 3882.2139285002777,
+    "wall_ms": 14872.4
+  },
+  "cases": [
+    {
+      "id": "fix-add-bug",
+      "execution": 0,
+      "passed": false,
+      "completed": false,
+      "verified": null,
+      "steps": 6,
+      "budget": 6,
+      "tool_calls": 6,
+      "wall_ms": 5074.7,
+      "failures": [
+        "completed=False, expected True",
+        "verified=None, expected True"
+      ],
+      "answer": ""
+    },
+    {
+      "id": "add-clamp",
+      "execution": 0,
+      "passed": false,
+      "completed": false,
+      "verified": null,
+      "steps": 6,
+      "budget": 6,
+      "tool_calls": 6,
+      "wall_ms": 5573.8,
+      "failures": [
+        "completed=False, expected True",
+        "verified=None, expected True"
+      ],
+      "answer": ""
+    },
+    {
+      "id": "misspelled-call",
+      "execution": 0,
+      "passed": true,
+      "completed": true,
+      "verified": true,
+      "steps": 3,
+      "budget": 6,
+      "tool_calls": 2,
+      "wall_ms": 2689.8,
+      "failures": [],
+      "answer": "Fixed the typo in the function call in main.py, replacing 'duble' with 'double'."
+    },
+    {
+      "id": "read-constant",
+      "execution": 0,
+      "passed": true,
+      "completed": true,
+      "verified": null,
+      "steps": 2,
+      "budget": 4,
+      "tool_calls": 1,
+      "wall_ms": 1534.1,
+      "failures": [],
+      "answer": "The constant GREETING in config.py holds the value 'hello world'."
+    }
+  ],
+  "notes": "unique_cases is the number of distinct tasks; executions counts every repeated run (--repeat)."
+}

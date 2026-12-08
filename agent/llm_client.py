@@ -46,6 +46,10 @@ class ServedModel:
 
     id: str
     context_window: int | None = None
+    # What the host says it loaded (llama.cpp's ``meta.ftype``, e.g.
+    # "Q4_K - Medium"); None when the host does not report one. A benchmark
+    # record keeps this so a score names its weights, not just an alias.
+    quantization: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,17 @@ def _served_window(entry: dict[str, Any]) -> int | None:
         value = block.get("n_ctx")
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return value
+    return None
+
+
+def _served_quantization(entry: dict[str, Any]) -> str | None:
+    """The quantization the host reports for one model, when it reports one."""
+    for block in (entry.get("meta"), entry):
+        if not isinstance(block, dict):
+            continue
+        value = block.get("ftype")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return None
 
 
@@ -266,7 +281,11 @@ class LocalLLMClient:
             )
 
         entries = [
-            ServedModel(entry["id"], _served_window(entry))
+            ServedModel(
+                entry["id"],
+                _served_window(entry),
+                _served_quantization(entry),
+            )
             for entry in models
             if isinstance(entry, dict)
             and isinstance(entry.get("id"), str)

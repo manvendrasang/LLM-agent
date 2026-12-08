@@ -3,8 +3,9 @@
 import io, json, tempfile, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from agent.evals import (EvalCase, evaluate, format_summary, is_refusal,
-    load_cases, main, percentile, run_case, run_evals)
+from agent.evals import (CaseResult, EvalCase, EvalSummary, evaluate,
+    format_summary, is_refusal, load_cases, main, outcome_of, percentile,
+    run_case, run_evals)
 from agent.llm_client import LLMResponse
 from agent.session_store import SessionStore
 
@@ -85,6 +86,24 @@ class EvalCaseFileTests(unittest.TestCase):
 
     def test_rejects_empty_case_list(self):
         with self.assertRaises(ValueError): load_cases(self.write_cases({"cases": []}))
+
+    def test_repo_grounded_defaults_by_group_and_can_be_overridden(self):
+        path = self.write_cases({"cases": [
+            {"id": "prose", "prompt": "p", "group": "prose"},
+            {"id": "plain", "prompt": "p"},
+            {"id": "multi", "prompt": "p", "group": "multi"},
+            {"id": "multi-repo", "prompt": "p", "group": "multi",
+             "repo_grounded": True}]})
+        cases = {case.id: case.repo_grounded for case in load_cases(path)}
+        self.assertTrue(cases["prose"])
+        self.assertFalse(cases["plain"])
+        self.assertFalse(cases["multi"])
+        self.assertTrue(cases["multi-repo"])
+
+    def test_rejects_a_non_boolean_repo_grounded(self):
+        path = self.write_cases([{"id": "one", "prompt": "p",
+            "repo_grounded": "yes"}])
+        with self.assertRaises(ValueError): load_cases(path)
 
 
 class CheckTests(unittest.TestCase):
@@ -264,6 +283,35 @@ class EvalMainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("CONFIDENCE_WINDOW = 16", client.calls[0][0]["content"])
 
+    def test_results_record_carries_provenance_and_decoding(self):
+        payload = [{"id": "greet", "prompt": "say hi", "expect_contains": ["hi"]}]
+        results = self.dir / "run.json"
+        code, out, _ = self.run_main(payload, ScriptedClient(["hi there"]),
+            extra=["--results", str(results)])
+        record = json.loads(results.read_text(encoding="utf-8"))
+        self.assertEqual(code, 0)
+        self.assertEqual(record["suite"], "chat-evals")
+        self.assertEqual(record["decoding"], {"temperature": 0.0, "seed": 42,
+            "max_tokens": 64, "context_tokens": 8192, "max_steps": None})
+        self.assertFalse(record["index"]["enabled"])
+        self.assertEqual(record["unique_cases"], 1)
+        self.assertEqual(record["executions"], 1)
+        self.assertIn("commit", record["repository"])
+        self.assertTrue(record["dataset"]["exists"])
+        self.assertEqual(record["cases"][0]["outcome"], "correct")
+        self.assertEqual(record["aggregate"]["correct"], 1)
+        self.assertIn("results:", out)
+
+    def test_an_unindexed_repo_case_is_labelled_not_measurable(self):
+        # Without an index these cases cannot be answered from the code, so
+        # scoring them as model failures is the mislabel this removes.
+        payload = [{"id": "repo", "group": "prose", "prompt": "q",
+            "expect_contains": ["x"]}]
+        code, out, _ = self.run_main(payload, ScriptedClient(["no idea"]))
+        self.assertEqual(code, 0)
+        self.assertIn("not measurable 1", out)
+        self.assertIn("measurable 0 | passed 0 | failed 0", out)
+
     def test_only_filters_to_one_case(self):
         payload = [{"id": "first", "prompt": "q1", "expect_contains": ["one"]},
             {"id": "second", "prompt": "q2", "expect_contains": ["two"]}]
@@ -273,6 +321,55 @@ class EvalMainTests(unittest.TestCase):
         self.assertIn("second", out)
         self.assertNotIn("first", out)
         self.assertEqual(len(client.calls), 1)
+
+
+class GatingAccountingTests(unittest.TestCase):
+    def result(self, **overrides):
+        fields = dict(case=EvalCase(id="c", prompt="p"), reply="x", passed=True,
+            failures=(), refused=False, total_ms=10.0, first_token_ms=5.0)
+        fields.update(overrides)
+        return CaseResult(**fields)
+
+    def test_correct_wrong_silent_and_refused_are_counted_apart(self):
+        summary = EvalSummary(results=(
+            self.result(case=EvalCase(id="right", prompt="p")),
+            self.result(case=EvalCase(id="wrong", prompt="p"), passed=False),
+            self.result(case=EvalCase(id="silent", prompt="p", expect_refusal=True),
+                refused=True),
+            self.result(case=EvalCase(id="chicken", prompt="p"), refused=True,
+                passed=False)))
+        self.assertEqual(summary.correct, 1)
+        self.assertEqual(summary.incorrect, 1)
+        self.assertEqual(summary.appropriate_abstentions, 1)
+        self.assertEqual(summary.unnecessary_refusals, 1)
+        self.assertAlmostEqual(summary.selective_accuracy, 0.5)
+        self.assertAlmostEqual(summary.answer_coverage, 0.5)
+        self.assertAlmostEqual(summary.measurable_refusal_rate, 0.5)
+        text = format_summary(summary)
+        self.assertIn("abstained-appropriately 1", text)
+        self.assertIn("refused-unnecessarily 1", text)
+        self.assertIn("selective accuracy 50%", text)
+
+    def test_an_abstention_is_not_a_hallucination(self):
+        abstained = self.result(case=EvalCase(id="q", prompt="p", expect_refusal=True),
+            refused=True)
+        self.assertEqual(outcome_of(abstained), "appropriate_abstention")
+        self.assertEqual(summary_of(abstained).incorrect, 0)
+
+    def test_an_unmeasured_case_is_neither_right_nor_wrong(self):
+        unmeasured = self.result(
+            case=EvalCase(id="repo", prompt="p", group="prose", repo_grounded=True),
+            passed=False, measurable=False)
+        summary = EvalSummary(results=(unmeasured,))
+        self.assertEqual(summary.unmeasured, 1)
+        self.assertEqual(summary.measurable_count, 0)
+        self.assertEqual(summary.incorrect, 0)
+        self.assertEqual(outcome_of(unmeasured), "unmeasured")
+        self.assertIn("not measurable 1", format_summary(summary))
+
+
+def summary_of(result):
+    return EvalSummary(results=(result,))
 
 
 if __name__ == "__main__":

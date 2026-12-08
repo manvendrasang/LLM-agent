@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "label": "pre-Phase-0 reported baseline",
+  "captured_at": "2026-12-07",
+  "comparable": false,
+  "retrieval_enabled": false,
+  "temperature_applied": false,
+  "invalid_for_comparison_reasons": [
+    "The chat suite ran without --repo-index, so 22 of 34 cases could not retrieve repository evidence and were scored as model failures.",
+    "agent.live_evals parsed --temperature but never forwarded it, so the 0.0 and 0.3 runs both executed at temperature 0.0 / seed 42 and their identical results are not evidence about temperature.",
+    "The measurement index used at the time was built at a810703 with 214 chunks while the repository was at 5a56c1a; the snapshot was stale and incomplete.",
+    "Only aggregate lines were kept; per-case rows, repository commit, index revision, dataset digest and decoding settings were not recorded."
+  ],
+  "chat_evals": {
+    "cases": 34,
+    "passed": 14,
+    "pass_rate": 0.4117647058823529,
+    "by_group": {
+      "general": {"passed": 10, "total": 10},
+      "identifier": {"passed": 2, "total": 7},
+      "multi": {"passed": 2, "total": 3},
+      "prose": {"passed": 0, "total": 14}
+    },
+    "refusal_rate": 0.15,
+    "latency_p50_ms": 733,
+    "gating_comparison_at_0.55": {
+      "passed": 14,
+      "refusal_rate": 0.26,
+      "gated": 4
+    },
+    "note": "Only the 12 general cases (10/10 here) were measurable without retrieval."
+  },
+  "live_evals": {
+    "unique_cases": 4,
+    "executions": 80,
+    "repeats": 20,
+    "claimed_temperatures": [0.0, 0.3],
+    "effective_temperature": 0.0,
+    "effective_seed": 42,
+    "passed_per_run": 80,
+    "steps_mean": 4.6,
+    "tool_calls_mean": 3.6,
+    "latency_p50_seconds": 3.4,
+    "wall_seconds": [753.1, 750.1],
+    "note": "Identical results at both claimed temperatures are explained by the dropped flag, not by sampling."
+  },
+  "offline_evals": {"passed": true, "cases": 5},
+  "unit_tests": {"tests": 429, "result": "OK"},
+  "harness_run": {
+    "path": "benchmark_results/legacy-baseline/run.json",
+    "trace": "benchmark_results/legacy-baseline/trace.jsonl",
+    "context_tokens": 583,
+    "context_items": 16,
+    "task_completed": false,
+    "checks_failed": ["completeness"],
+    "note": "Copied unchanged from benchmark_results/run.json and trace.jsonl."
+  }
+}

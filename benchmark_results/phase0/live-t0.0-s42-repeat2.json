@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "suite": "live-agent-evals",
+  "generated_at": "2026-12-08T18:16:21+00:00",
+  "repository": {
+    "root": "/home/harryoscorn/Projects/LLM/LLM-agent",
+    "available": true,
+    "commit": "d049a593f7f31b819b83d2fe612104ba4324b23f",
+    "branch": "master",
+    "dirty": true,
+    "changed_files": [
+      "Makefile",
+      "agent/evals.py",
+      "agent/live_evals.py",
+      "agent/llm_client.py",
+      "evals/cases.json",
+      "tests/test_evals.py",
+      "tests/test_live_evals.py",
+      "agent/benchmark.py",
+      "benchmark_results/phase0/",
+      "tests/test_benchmark.py"
+    ]
+  },
+  "dataset": {
+    "path": "evals/agent_live_cases.json",
+    "exists": true,
+    "sha256": "38bea24aeb32b9ff8716d4054d4bdd80a4ac7fdfa0c5b35b369693898d34752e",
+    "bytes": 2399,
+    "unique_cases": 4
+  },
+  "unique_cases": 4,
+  "executions": 8,
+  "decoding": {
+    "temperature": 0.0,
+    "seed": 42,
+    "max_tokens": 384,
+    "context_tokens": null,
+    "max_steps": null
+  },
+  "model": {
+    "id": "qwen2.5-coder-3b",
+    "base_url": "http://127.0.0.1:8080",
+    "family": "qwen",
+    "quantization": "Q4_K - Medium",
+    "declared_context_window": 32768,
+    "served_context_window": 8192,
+    "declared_max_output_tokens": 8192
+  },
+  "index": {
+    "enabled": false
+  },
+  "aggregate": {
+    "unique_cases": 4,
+    "executions": 8,
+    "passed": 4,
+    "failed": 4,
+    "pass_rate": 0.5,
+    "steps_mean": 4.25,
+    "tool_calls_mean": 3.75,
+    "p50_ms": 3746.837775500353,
+    "wall_ms": 29233.1
+  },
+  "cases": [
+    {
+      "id": "fix-add-bug",
+      "execution": 0,
+      "passed": false,
+      "completed": false,
+      "verified": null,
+      "steps": 6,
+      "budget": 6,
+      "tool_calls": 6,
+      "wall_ms": 4779.2,
+      "failures": [
+        "completed=False, expected True",
+        "verified=None, expected True"
+      ],
+      "answer": ""
+    },
+    {
+      "id": "add-clamp",
+      "execution": 0,
+      "passed": false,
+      "completed": false,
+      "verified": null,
+      "steps": 6,
+      "budget": 6,
+      "tool_calls": 6,
+      "wall_ms": 5534.5,
+      "failures": [
+        "completed=False, expected True",
+        "verified=None, expected True"
+      ],
+      "answer": ""
+    },
+    {
+      "id": "misspelled-call",
+      "execution": 0,
+      "passed": true,
+      "completed": true,
+      "verified": true,
+      "steps": 3,
+      "budget": 6,
+      "tool_calls": 2,
+      "wall_ms": 2694.3,
+      "failures": [],
+      "answer": "Fixed the typo in the function call in main.py, replacing 'duble' with 'double'."
+    },
+    {
+      "id": "read-constant",
+      "execution": 0,
+      "passed": true,
+      "completed": true,
+      "verified": null,
+      "steps": 2,
+      "budget": 4,
+      "tool_calls": 1,
+      "wall_ms": 1547.5,
+      "failures": [],
+      "answer": "The constant GREETING in config.py holds the value 'hello world'."
+    },
+    {
+      "id": "fix-add-bug",
+      "execution": 1,
+      "passed": false,
+      "completed": false,
+      "verified": null,
+      "steps": 6,
+      "budget": 6,
+      "tool_calls": 6,
+      "wall_ms": 4837.8,
+      "failures": [
+        "completed=False, expected True",
+        "verified=None, expected True"
+      ],
+      "answer": ""
+    },
+    {
+      "id": "add-clamp",
+      "execution": 1,
+      "passed": false,
+      "completed": false,
+      "verified": null,
+      "steps": 6,
+      "budget": 6,
+      "tool_calls": 6,
+      "wall_ms": 5571.6,
+      "failures": [
+        "completed=False, expected True",
+        "verified=None, expected True"
+      ],
+      "answer": ""
+    },
+    {
+      "id": "misspelled-call",
+      "execution": 1,
+      "passed": true,
+      "completed": true,
+      "verified": true,
+      "steps": 3,
+      "budget": 6,
+      "tool_calls": 2,
+      "wall_ms": 2714.4,
+      "failures": [],
+      "answer": "Fixed the typo in the function call in main.py, replacing 'duble' with 'double'."
+    },
+    {
+      "id": "read-constant",
+      "execution": 1,
+      "passed": true,
+      "completed": true,
+      "verified": null,
+      "steps": 2,
+      "budget": 4,
+      "tool_calls": 1,
+      "wall_ms": 1553.7,
+      "failures": [],
+      "answer": "The constant GREETING in config.py holds the value 'hello world'."
+    }
+  ],
+  "notes": "unique_cases is the number of distinct tasks; executions counts every repeated run (--repeat)."
+}

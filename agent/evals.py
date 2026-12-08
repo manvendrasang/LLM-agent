@@ -9,6 +9,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from agent.benchmark import (
+    build_record,
+    decoding_record,
+    file_version,
+    git_state,
+    index_label,
+    index_record,
+    model_record,
+    write_record,
+)
 from agent.chat import DEFAULT_SYSTEM_PROMPT, ChatSession
 from agent.llm_client import LLMClientError, LocalLLMClient
 from agent.providers import add_provider_argument, provider_from_args
@@ -55,9 +65,15 @@ REFUSAL_MARKERS = (
 # describe behaviour without writing it, "general" cases need no repo context.
 GROUPS = frozenset({"general", "identifier", "prose", "multi"})
 
+# Groups whose questions ask about this repository, so an answer without
+# retrieved excerpts is a guess. A case in any group can override the default
+# with its own ``repo_grounded`` field (the multi-turn cases need to).
+REPO_GROUPS = frozenset({"identifier", "prose"})
+
 CASE_FIELDS = {
     "id",
     "group",
+    "repo_grounded",
     "prompt",
     "turns",
     "expect_contains",
@@ -68,11 +84,32 @@ CASE_FIELDS = {
 }
 
 
+def outcome_of(result: "CaseResult") -> str:
+    """How one case counts: right, wrong, rightly silent, or refused for nothing.
+
+    An abstention is not an error and not a hallucination; keeping the four
+    apart is what makes a confidence gate measurable rather than a score bump.
+    """
+    if not result.measurable:
+        return "unmeasured"
+    if result.refused:
+        return (
+            "appropriate_abstention"
+            if result.case.expect_refusal
+            else "unnecessary_refusal"
+        )
+    return "correct" if result.passed else "incorrect"
+
+
 @dataclass(frozen=True)
 class EvalCase:
     id: str
     prompt: str = ""
     group: str = "general"
+    # Whether answering needs this repository's source. Unindexed runs cannot
+    # measure these cases, so they are reported apart instead of being scored
+    # as model failures.
+    repo_grounded: bool = False
     # More than one user message, sent in one session in order. A case uses
     # either a single ``prompt`` or ``turns``, never both.
     turns: tuple[str, ...] = ()
@@ -96,6 +133,9 @@ class CaseResult:
     first_token_ms: float
     gated: bool = False
     confidence: float | None = None
+    # False when the case needs retrieved excerpts and the run had no index:
+    # a wrong answer there says nothing about the model.
+    measurable: bool = True
 
 
 @dataclass(frozen=True)
@@ -122,6 +162,85 @@ class EvalSummary:
         if not self.results:
             return 0.0
         return self.passed / len(self.results)
+
+    # -- what was actually measurable -----------------------------------
+
+    @property
+    def measurable_results(self) -> tuple[CaseResult, ...]:
+        return tuple(result for result in self.results if result.measurable)
+
+    @property
+    def measurable_count(self) -> int:
+        return len(self.measurable_results)
+
+    @property
+    def unmeasured(self) -> int:
+        """Cases the run could not measure (repo questions without an index)."""
+        return len(self.results) - self.measurable_count
+
+    @property
+    def measurable_passed(self) -> int:
+        return sum(1 for result in self.measurable_results if result.passed)
+
+    @property
+    def measurable_failed(self) -> int:
+        return self.measurable_count - self.measurable_passed
+
+    @property
+    def measurable_pass_rate(self) -> float:
+        if not self.measurable_count:
+            return 0.0
+        return self.measurable_passed / self.measurable_count
+
+    # -- gating accounting ----------------------------------------------
+
+    @property
+    def answered(self) -> int:
+        """Measurable cases where the model produced an answer at all."""
+        return sum(1 for result in self.measurable_results if not result.refused)
+
+    @property
+    def correct(self) -> int:
+        return sum(1 for result in self.results if outcome_of(result) == "correct")
+
+    @property
+    def incorrect(self) -> int:
+        return sum(1 for result in self.results if outcome_of(result) == "incorrect")
+
+    @property
+    def appropriate_abstentions(self) -> int:
+        return sum(
+            1
+            for result in self.results
+            if outcome_of(result) == "appropriate_abstention"
+        )
+
+    @property
+    def unnecessary_refusals(self) -> int:
+        return sum(
+            1
+            for result in self.results
+            if outcome_of(result) == "unnecessary_refusal"
+        )
+
+    @property
+    def selective_accuracy(self) -> float:
+        """Accuracy on the cases it chose to answer; abstentions excluded."""
+        if not self.answered:
+            return 0.0
+        return self.correct / self.answered
+
+    @property
+    def answer_coverage(self) -> float:
+        if not self.measurable_count:
+            return 0.0
+        return self.answered / self.measurable_count
+
+    @property
+    def measurable_refusal_rate(self) -> float:
+        if not self.measurable_count:
+            return 0.0
+        return (self.measurable_count - self.answered) / self.measurable_count
 
     @property
     def by_group(self) -> dict[str, tuple[int, int]]:
@@ -235,10 +354,15 @@ def _parse_case(raw: object, seen: set[str]) -> EvalCase:
             f"case {case_id!r}: expect_refusal must be true, false or omitted"
         )
 
+    repo_grounded = raw.get("repo_grounded", group in REPO_GROUPS)
+    if not isinstance(repo_grounded, bool):
+        raise ValueError(f"case {case_id!r}: repo_grounded must be a boolean")
+
     return EvalCase(
         id=case_id,
         prompt=prompt or "",
         group=group,
+        repo_grounded=repo_grounded,
         turns=turns,
         expect_contains=_string_tuple(raw, "expect_contains", case_id),
         expect_any=_string_tuple(raw, "expect_any", case_id),
@@ -304,6 +428,9 @@ def run_case(
     retriever: object | None = None,
     retrieval_limit: int = DEFAULT_RETRIEVAL_LIMIT,
 ) -> CaseResult:
+    # A repository question answered without retrieved excerpts is not a
+    # measurement of the model, so the case is reported as unmeasured.
+    measurable = not case.repo_grounded or retriever is not None
     try:
         chat = ChatSession(
             store,
@@ -345,6 +472,7 @@ def run_case(
             refused=False,
             total_ms=0.0,
             first_token_ms=0.0,
+            measurable=measurable,
         )
     except Exception as exc:  # noqa: BLE001 - one bad case must not abort the run
         return CaseResult(
@@ -355,6 +483,7 @@ def run_case(
             refused=False,
             total_ms=0.0,
             first_token_ms=0.0,
+            measurable=measurable,
         )
 
     failures = evaluate(case, reply)
@@ -369,6 +498,7 @@ def run_case(
         first_token_ms=first_token_ms,
         gated=gated,
         confidence=confidence,
+        measurable=measurable,
     )
 
 
@@ -416,13 +546,113 @@ def format_summary(summary: EvalSummary) -> str:
     if len(summary.by_group) > 1:
         for group, (passed, total) in summary.by_group.items():
             lines.append(f"group {group}: {passed}/{total}")
+    if summary.unmeasured:
+        # Without an index these cases could not be answered from the code, so
+        # counting them as model failures was the mislabel Phase 0 removes.
+        lines.append(
+            f"not measurable {summary.unmeasured} | repository-aware cases "
+            "need --repo-index; excluded from every rate below"
+        )
     gated = f" | gated {summary.gated}" if summary.gated else ""
     lines.append(
-        f"refusal rate {summary.refusal_rate:.0%} | "
+        f"measurable {summary.measurable_count} | passed "
+        f"{summary.measurable_passed} | failed {summary.measurable_failed} | "
         f"p50 {summary.latency_p50:.0f} ms | p95 {summary.latency_p95:.0f} ms"
         f"{gated}"
     )
+    lines.append(
+        f"answered {summary.answered}/{summary.measurable_count} | "
+        f"correct {summary.correct} | incorrect {summary.incorrect} | "
+        f"abstained-appropriately {summary.appropriate_abstentions} | "
+        f"refused-unnecessarily {summary.unnecessary_refusals}"
+    )
+    lines.append(
+        f"selective accuracy {summary.selective_accuracy:.0%} | "
+        f"coverage {summary.answer_coverage:.0%} | "
+        f"refusal rate {summary.measurable_refusal_rate:.0%}"
+    )
     return "\n".join(lines)
+
+
+def format_provenance(
+    *,
+    repository: dict,
+    dataset: dict,
+    model: dict,
+    decoding: dict,
+    index: dict,
+    cases: int,
+) -> str:
+    """The header that makes a run comparable: what, from where, at what settings."""
+    commit = repository.get("commit") or "unknown"
+    state = "dirty" if repository.get("dirty") else "clean"
+    digest = dataset.get("sha256")
+    short = digest[:12] if isinstance(digest, str) else "unknown"
+    model_id = model.get("id") or "unknown"
+    quantization = model.get("quantization") or "unknown"
+    return "\n".join(
+        [
+            f"run: commit {commit[:8]} ({state}) | dataset "
+            f"{Path(str(dataset.get('path'))).name} sha256:{short} | cases {cases}",
+            f"model: {model_id} ({quantization}) | temperature "
+            f"{decoding.get('temperature')} | seed {decoding.get('seed')} | "
+            f"max_tokens {decoding.get('max_tokens')} | context "
+            f"{decoding.get('context_tokens')}",
+            index_label(index),
+        ]
+    )
+
+
+def summary_aggregate(summary: EvalSummary) -> dict:
+    """Every headline number, including the gating accounting, as JSON."""
+    return {
+        "cases": len(summary.results),
+        "passed": summary.passed,
+        "failed": summary.failed,
+        "pass_rate": summary.pass_rate,
+        "measurable": summary.measurable_count,
+        "not_measurable": summary.unmeasured,
+        "measurable_passed": summary.measurable_passed,
+        "measurable_failed": summary.measurable_failed,
+        "measurable_pass_rate": summary.measurable_pass_rate,
+        "answered": summary.answered,
+        "correct": summary.correct,
+        "incorrect": summary.incorrect,
+        "appropriate_abstentions": summary.appropriate_abstentions,
+        "unnecessary_refusals": summary.unnecessary_refusals,
+        "selective_accuracy": summary.selective_accuracy,
+        "answer_coverage": summary.answer_coverage,
+        "refusal_rate": summary.measurable_refusal_rate,
+        "gated": summary.gated,
+        "latency_p50_ms": round(summary.latency_p50, 1),
+        "latency_p95_ms": round(summary.latency_p95, 1),
+        "by_group": {
+            group: {"passed": passed, "total": total}
+            for group, (passed, total) in summary.by_group.items()
+        },
+    }
+
+
+def summary_cases(summary: EvalSummary) -> list[dict]:
+    """One row per case, so an aggregate can still be audited later."""
+    return [
+        {
+            "id": result.case.id,
+            "group": result.case.group,
+            "repo_grounded": result.case.repo_grounded,
+            "measurable": result.measurable,
+            "outcome": outcome_of(result),
+            "passed": result.passed,
+            "refused": result.refused,
+            "gated": result.gated,
+            "confidence": result.confidence,
+            "total_ms": round(result.total_ms, 1),
+            "first_token_ms": round(result.first_token_ms, 1),
+            "failures": list(result.failures),
+            "reply": result.reply,
+        }
+        for result in summary.results
+    ]
 
 
 def _points(before: float, after: float) -> str:
@@ -533,6 +763,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--results", default=None, metavar="PATH",
+        help=(
+            "write a machine-readable run record (provenance, per-case rows "
+            "and aggregates) to this JSON file"
+        ),
+    )
+    parser.add_argument(
         "--compare-gating", action="store_true",
         help=(
             "run the suite ungated and gated, then print the pass-rate and "
@@ -599,6 +836,47 @@ def main(
         seed=args.seed,
     )
 
+    # Provenance first, so a log of a run that dies halfway still says what it
+    # was. The same values go into the machine-readable record below.
+    decoding = decoding_record(
+        temperature=args.temperature,
+        seed=args.seed,
+        max_tokens=args.max_tokens,
+        context_tokens=args.context_tokens,
+    )
+    index = index_record(args.repo_index)
+    model = model_record(client)
+    print(
+        format_provenance(
+            repository=git_state(),
+            dataset=file_version(args.cases),
+            model=model,
+            decoding=decoding,
+            index=index,
+            cases=len(cases),
+        )
+    )
+    print()
+
+    def record_and_write(path: str, summary: EvalSummary) -> None:
+        record = build_record(
+            suite="chat-evals",
+            dataset=args.cases,
+            cases=summary_cases(summary),
+            decoding=decoding,
+            # Re-read after the run: an unpinned provider learns its model id
+            # from the host on the first request.
+            model=model_record(client),
+            index=index,
+            aggregate=summary_aggregate(summary),
+        )
+        written = write_record(path, record)
+        print(f"results: {written}")
+
+    def gated_path(path: str) -> str:
+        stem = Path(path)
+        return str(stem.with_name(f"{stem.stem}-gated{stem.suffix}"))
+
     if args.compare_gating:
         threshold = 0.55 if threshold is None else threshold
         baseline = run_evals(cases, store, client, **settings)
@@ -612,13 +890,20 @@ def main(
         print(format_summary(gated))
         print()
         print(format_comparison(baseline, gated, threshold))
-        return 0 if gated.failed == 0 else 1
+        if args.results is not None:
+            print()
+            record_and_write(args.results, baseline)
+            record_and_write(gated_path(args.results), gated)
+        return 0 if gated.measurable_failed == 0 else 1
 
     summary = run_evals(
         cases, store, client, confidence_threshold=threshold, **settings
     )
     print(format_summary(summary))
-    return 0 if summary.failed == 0 else 1
+    if args.results is not None:
+        print()
+        record_and_write(args.results, summary)
+    return 0 if summary.measurable_failed == 0 else 1
 
 
 if __name__ == "__main__":

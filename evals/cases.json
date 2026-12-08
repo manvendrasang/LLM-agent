@@ -298,6 +298,7 @@
     {
       "id": "multi-repo-follow-up",
       "group": "multi",
+      "repo_grounded": true,
       "turns": [
         "In this project, which SessionStore method removes a message when a turn is aborted?",
         "Which file is that method defined in? Answer with the path only."

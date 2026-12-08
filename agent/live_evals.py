@@ -25,6 +25,14 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from agent.agent_loop import CodingAgent
+from agent.benchmark import (
+    build_record,
+    decoding_record,
+    file_version,
+    git_state,
+    model_record,
+    write_record,
+)
 from agent.llm_client import LLMClientError, LocalLLMClient
 from agent.providers import add_provider_argument, provider_from_args
 from agent.tools import Workspace
@@ -75,6 +83,11 @@ class LiveOutcome:
     # The step budget the run had, so the report shows how much headroom was
     # left rather than only what was spent.
     budget: int = 0
+    # The decoding settings this case actually ran at, recorded per case so a
+    # record can never disagree with the run that produced it.
+    temperature: float = 0.0
+    seed: int | None = None
+    max_tokens: int = DEFAULT_MAX_TOKENS
 
     @property
     def passed(self) -> bool:
@@ -155,6 +168,8 @@ def run_case(
     *,
     max_steps: int | None = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    temperature: float = 0.0,
+    seed: int | None = 42,
 ) -> LiveOutcome:
     """Run one case against ``client`` and check the workspace it leaves."""
     failures: list[str] = []
@@ -172,6 +187,8 @@ def run_case(
             client,
             max_steps=budget,
             max_tokens=max_tokens,
+            temperature=temperature,
+            seed=seed,
             verify=case.verify,
         )
         result = agent.run(case.task)
@@ -205,6 +222,9 @@ def run_case(
         wall_ms=wall_ms,
         answer=result.answer,
         budget=budget,
+        temperature=temperature,
+        seed=seed,
+        max_tokens=max_tokens,
     )
 
 
@@ -258,7 +278,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--repeat", type=int, default=1, metavar="N",
         help="run every case N times, for a stability read (default 1)",
     )
-    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument(
+        "--temperature", type=float, default=0.0,
+        help="sampling temperature sent with every request (default 0.0)",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=42,
+        help=(
+            "sampling seed sent with every request, so two runs are "
+            "directly comparable (default: 42)"
+        ),
+    )
+    parser.add_argument(
+        "--results", default=None, metavar="PATH",
+        help=(
+            "write a machine-readable run record (provenance, per-case rows "
+            "and aggregates) to this JSON file"
+        ),
+    )
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--model", default=None)
     parser.add_argument("--timeout", type=float, default=180.0)
@@ -293,6 +330,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
+    print(
+        f"run: commit {(git_state().get('commit') or 'unknown')[:8]} | "
+        f"dataset {Path(args.cases).name} "
+        f"sha256:{(file_version(args.cases).get('sha256') or 'unknown')[:12]} | "
+        f"tasks {len(cases)} | executions {len(cases) * args.repeat}"
+    )
+    print(
+        f"decoding: temperature {args.temperature} | seed {args.seed} | "
+        f"max_tokens {args.max_tokens}"
+    )
+    print()
+
     outcomes = []
     for _ in range(args.repeat):
         for case in cases:
@@ -302,6 +351,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     client,
                     max_steps=args.max_steps,
                     max_tokens=args.max_tokens,
+                    temperature=args.temperature,
+                    seed=args.seed,
                 )
             except LLMClientError as exc:
                 print(
@@ -316,6 +367,55 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print()
     print(format_outcomes(outcomes).split("\n\n", 1)[1])
+
+    if args.results is not None:
+        unique = len({outcome.case.id for outcome in outcomes})
+        passed = sum(1 for outcome in outcomes if outcome.passed)
+        record = build_record(
+            suite="live-agent-evals",
+            dataset=args.cases,
+            cases=[
+                {
+                    "id": outcome.case.id,
+                    "execution": index // max(len(cases), 1),
+                    "passed": outcome.passed,
+                    "completed": outcome.completed,
+                    "verified": outcome.verified,
+                    "steps": outcome.steps,
+                    "budget": outcome.budget,
+                    "tool_calls": len(outcome.tools),
+                    "wall_ms": round(outcome.wall_ms, 1),
+                    "failures": list(outcome.failures),
+                    "answer": outcome.answer,
+                }
+                for index, outcome in enumerate(outcomes)
+            ],
+            decoding=decoding_record(
+                temperature=args.temperature,
+                seed=args.seed,
+                max_tokens=args.max_tokens,
+                max_steps=args.max_steps,
+            ),
+            model=model_record(client),
+            aggregate={
+                "unique_cases": unique,
+                "executions": len(outcomes),
+                "passed": passed,
+                "failed": len(outcomes) - passed,
+                "pass_rate": passed / len(outcomes) if outcomes else 0.0,
+                "steps_mean": statistics.fmean(o.steps for o in outcomes),
+                "tool_calls_mean": statistics.fmean(
+                    len(o.tools) for o in outcomes
+                ),
+                "p50_ms": statistics.median(o.wall_ms for o in outcomes),
+                "wall_ms": round(sum(o.wall_ms for o in outcomes), 1),
+            },
+            notes=(
+                "unique_cases is the number of distinct tasks; executions "
+                "counts every repeated run (--repeat)."
+            ),
+        )
+        print(f"results: {write_record(args.results, record)}")
     return 0 if all(outcome.passed for outcome in outcomes) else 1
 
 

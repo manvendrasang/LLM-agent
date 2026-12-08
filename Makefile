@@ -6,20 +6,29 @@ GOAL ?=
 # Retrieval budget per turn; overrides the library default so the suite can be
 # swept over budgets (make measure MEASURE_LIMIT=3).
 MEASURE_LIMIT ?= 6
+# Every eval writes a JSON run record here: commit, dataset digest, index
+# revision, model, decoding settings, per-case rows and aggregates.
+RESULTS ?= benchmark_results/phase0
+# Decoding settings for the live suite; passed to CodingAgent and recorded.
+TEMPERATURE ?= 0.0
+SEED ?= 42
 # The corpus is exported from the last commit, not read from the working tree:
 # the eval asks about this repository's own code, so indexing the live tree made
 # every edit to agent/chat.py (or agent/repo_index.py) move the chunks its own
 # cases are ranked against. A snapshot cannot move under an edit.
 SNAPSHOT ?= state/corpus-head
 
-.PHONY: help index-measure snapshot measure eval-offline eval-live harness harness-status ui test clean-index
+.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-status ui test clean-index
 
 help:
 	@echo "make index-measure  rebuild the frozen measurement index from HEAD"
+	@echo "make index-status    the index's source revision and whether it is stale"
 	@echo "make snapshot      refresh state/corpus-head from HEAD"
 	@echo "make measure        rebuild it, then run the eval suite against it"
 	@echo "make eval-offline    scripted agent cases (no network or model)"
 	@echo "make eval-live       four real tasks against the running model"
+	@echo "make eval-chat-unindexed  the same suite with retrieval off (labels repo cases)"
+	@echo "make eval-chat-gating     gated and ungated runs, both recorded"
 	@echo "make harness GOAL=\"...\"  plan, execute and verify one task"
 	@echo "make harness-status  recent harness runs and their evaluations"
 	@echo "make ui              browser UI on http://127.0.0.1:8765/; starts llama-server too"
@@ -32,6 +41,12 @@ index-measure: snapshot
 		--exclude 'tests/*' --exclude 'README.md' \
 		--exclude 'agent/repo_index.py'
 
+# Prints the index's own source revision next to the repository's, so a stale
+# index is caught before a run rather than inferred from a flat score.
+index-status:
+	$(PYTHON) -c "import json; from agent.benchmark import index_record; \
+		print(json.dumps(index_record('$(MEASURE_DB)'), indent=2))"
+
 # Committing is what moves the measurement baseline: the snapshot is the tree
 # at HEAD, so an uncommitted edit cannot change what the eval is measured on.
 snapshot:
@@ -41,14 +56,29 @@ snapshot:
 
 measure: index-measure
 	$(PYTHON) -m agent.evals --repo-index $(MEASURE_DB) --db $(EVAL_DB) \
-		--retrieval-limit $(MEASURE_LIMIT)
+		--retrieval-limit $(MEASURE_LIMIT) \
+		--results $(RESULTS)/chat-indexed.json
+
+# The same suite with retrieval off. Repo-grounded cases are reported as not
+# measurable instead of being scored as model failures.
+eval-chat-unindexed:
+	$(PYTHON) -m agent.evals --db $(EVAL_DB) \
+		--retrieval-limit $(MEASURE_LIMIT) \
+		--results $(RESULTS)/chat-unindexed.json
+
+# Confidence gating at the default threshold; writes both runs.
+eval-chat-gating: index-measure
+	$(PYTHON) -m agent.evals --repo-index $(MEASURE_DB) --db $(EVAL_DB) \
+		--retrieval-limit $(MEASURE_LIMIT) --compare-gating \
+		--results $(RESULTS)/chat-gating.json
 
 eval-offline:
 	$(PYTHON) -m agent.agent_evals
 
 # Needs llama-server running; see README. Prints pass rate, steps, tools, time.
 eval-live:
-	$(PYTHON) -m agent.live_evals
+	$(PYTHON) -m agent.live_evals --temperature $(TEMPERATURE) --seed $(SEED) \
+		--results $(RESULTS)/live-t$(TEMPERATURE)-s$(SEED).json
 
 # Needs llama-server (make ui starts one). Prints steps, checks and evaluation.
 harness:
