@@ -47,6 +47,12 @@ class ContextItem:
     score: float = 0.0
     reference: str = ""
     authority: float = 0.5
+    # Where the text came from: "ast" for a code-map record, "index" for a
+    # retrieved source excerpt, "file" for direct file access, "memory",
+    # "research", or "" when the producer does not say. Telemetry reports the
+    # split, because a package of symbol names and a package of source lines
+    # are not the same evidence.
+    origin: str = ""
 
     def __post_init__(self) -> None:
         if not self.source.strip():
@@ -222,6 +228,7 @@ class ContextBuilder:
                     item.score,
                     item.reference,
                     item.authority,
+                    item.origin,
                 )
                 cost = estimate_tokens(item.text)
             seen.add(normalised)

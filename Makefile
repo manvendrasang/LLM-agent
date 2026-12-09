@@ -2,6 +2,9 @@ PYTHON ?= python3
 MEASURE_DB ?= state/index-measure.sqlite3
 EVAL_DB ?= data/evals-measure.sqlite3
 HARNESS_DB ?= state/harness.sqlite3
+# The index the harness retrieves from: a working-tree index, unlike the frozen
+# measurement index, because a harness run reads the tree it is pointed at.
+HARNESS_INDEX ?= state/index.sqlite3
 GOAL ?=
 # Retrieval budget per turn; overrides the library default so the suite can be
 # swept over budgets (make measure MEASURE_LIMIT=3).
@@ -18,7 +21,7 @@ SEED ?= 42
 # cases are ranked against. A snapshot cannot move under an edit.
 SNAPSHOT ?= state/corpus-head
 
-.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-status ui test clean-index
+.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-indexed harness-index harness-index-status harness-unindexed harness-status ui test clean-index
 
 help:
 	@echo "make index-measure  rebuild the frozen measurement index from HEAD"
@@ -30,6 +33,8 @@ help:
 	@echo "make eval-chat-unindexed  the same suite with retrieval off (labels repo cases)"
 	@echo "make eval-chat-gating     gated and ungated runs, both recorded"
 	@echo "make harness GOAL=\"...\"  plan, execute and verify one task"
+	@echo "make harness-indexed GOAL=\"...\"  the same task with repository excerpts"
+	@echo "make harness-index      rebuild the harness index from the working tree"
 	@echo "make harness-status  recent harness runs and their evaluations"
 	@echo "make ui              browser UI on http://127.0.0.1:8765/; starts llama-server too"
 	@echo "make test           unit tests (no network or model)"
@@ -83,6 +88,25 @@ eval-live:
 # Needs llama-server (make ui starts one). Prints steps, checks and evaluation.
 harness:
 	$(PYTHON) -m agent.harness --db $(HARNESS_DB) "$(GOAL)"
+
+# The same run with indexed evidence. Both print the index revision and how
+# many tokens of excerpts actually reached the model.
+harness-indexed:
+	$(PYTHON) -m agent.harness --db $(HARNESS_DB) \
+		--repo-index $(HARNESS_INDEX) "$(GOAL)"
+
+# Benchmark artifacts are excluded: they are run output, not product source,
+# and a query about the architecture used to rank a results JSON above the
+# modules it describes.
+harness-index:
+	$(PYTHON) -m agent.repo_index build --db $(HARNESS_INDEX) --root . \
+		--exclude 'benchmark_results/*'
+
+harness-index-status:
+	$(PYTHON) -c "from agent.repo_index import RepoIndex; \
+		i = RepoIndex('$(HARNESS_INDEX)'); m = i.metadata(); \
+		print('commit', m.get('commit', '?')[:8], 'chunks', m.get('chunks'), \
+			'files', m.get('files')); print('stale:', i.stale_reason())"
 
 harness-status:
 	$(PYTHON) -m agent.harness --db $(HARNESS_DB) --status

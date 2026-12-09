@@ -1,0 +1,333 @@
+{
+  "phase": 1,
+  "task": "Analyze the architecture of this repository, identify three reliability risks, and provide evidence from the source code.",
+  "snapshot": {
+    "git": {
+      "root": ".",
+      "available": true,
+      "commit": "e7481b95a941f8edf020c9732ed510f190b5f21d",
+      "branch": "master",
+      "dirty": true,
+      "changed_files": [
+        "Makefile",
+        "README.md",
+        "agent/harness/__init__.py",
+        "agent/harness/context.py",
+        "agent/harness/harness.py",
+        "agent/harness/knowledge.py",
+        "agent/repo_index.py",
+        "agent/webapp.py",
+        "benchmark_results/phase1/",
+        "tests/test_harness_evidence.py"
+      ]
+    },
+    "harness_index": {
+      "enabled": true,
+      "path": "state/index.sqlite3",
+      "available": true,
+      "revision": "e7481b95a941f8edf020c9732ed510f190b5f21d",
+      "chunks": 2748,
+      "symbols": 2193,
+      "root": ".",
+      "repo_revision": "e7481b95a941f8edf020c9732ed510f190b5f21d",
+      "stale": false
+    },
+    "index_chunks": 2748,
+    "index_excludes": [
+      "benchmark_results/*"
+    ],
+    "index_metadata": {
+      "chunks": 2748,
+      "files": 81
+    }
+  },
+  "model": {
+    "id": "qwen2.5-coder-3b",
+    "weights": "models/gguf/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+    "server": "llama-server (build on PATH), 99 GPU layers, ctx 8192, parallel 1",
+    "context_window": 8192,
+    "temperature": 0.2,
+    "seed": null,
+    "max_steps": 8,
+    "max_replans": 1,
+    "run_tests": false,
+    "harness_context_tokens": 0,
+    "quantization": "Q4_K - Medium",
+    "declared_context_window": 32768,
+    "served_context_window": 8192,
+    "decoding_source": "requested by the harness; llama-server /props does not echo per-request sampling",
+    "decoding_verified_by_server": false
+  },
+  "commands": {
+    "index": "make harness-index",
+    "unindexed": "python3 -m agent.harness --root . --db state/phase1-uN.sqlite3 --no-tests --json --trace benchmark_results/phase1/unindexed/runN.trace.jsonl \"$TASK\"",
+    "indexed": "python3 -m agent.harness --root . --db state/phase1-iN.sqlite3 --no-tests --json --repo-index state/index.sqlite3 --trace benchmark_results/phase1/indexed/runN.trace.jsonl \"$TASK\"",
+    "tests": "make test"
+  },
+  "runs": {
+    "unindexed": [
+      {
+        "run": "run1",
+        "artifact": "benchmark_results/phase1/unindexed/run1.json",
+        "trace": "benchmark_results/phase1/unindexed/run1.trace.jsonl",
+        "completed": false,
+        "plan_followed": true,
+        "steps": 4,
+        "answer_words": 208,
+        "verification_failures": [
+          "grounded-claims",
+          "completeness"
+        ],
+        "json_protocol_failures": 0,
+        "candidates": 0,
+        "selected": 0,
+        "retrieved_tokens": 0,
+        "injected_tokens": 0,
+        "dropped_tokens": 0,
+        "budget_tokens": 1188,
+        "utilization": 0.043,
+        "ast_fallback_steps": 4,
+        "evidence_paths": 0,
+        "valid_evidence_paths": 0,
+        "retrieval_ms": 0.0,
+        "tool_calls": 2,
+        "model_tokens": 5802,
+        "replans": 0,
+        "duration_ms": 18684.3,
+        "cited_source_files": [
+          "agent/chat.py"
+        ],
+        "cited_source_files_that_exist": [
+          "agent/chat.py"
+        ],
+        "independent": {
+          "risks_with_source_evidence": 0,
+          "fabricated_evidence": true,
+          "note": "Invented imports (requests), functions (send_message) and test coverage; no file:line evidence."
+        }
+      },
+      {
+        "run": "run2",
+        "artifact": "benchmark_results/phase1/unindexed/run2.json",
+        "trace": "benchmark_results/phase1/unindexed/run2.trace.jsonl",
+        "completed": false,
+        "plan_followed": true,
+        "steps": 4,
+        "answer_words": 229,
+        "verification_failures": [
+          "grounded-claims"
+        ],
+        "json_protocol_failures": 0,
+        "candidates": 0,
+        "selected": 0,
+        "retrieved_tokens": 0,
+        "injected_tokens": 0,
+        "dropped_tokens": 0,
+        "budget_tokens": 1188,
+        "utilization": 0.043,
+        "ast_fallback_steps": 4,
+        "evidence_paths": 0,
+        "valid_evidence_paths": 0,
+        "retrieval_ms": 0.0,
+        "tool_calls": 2,
+        "model_tokens": 5895,
+        "replans": 0,
+        "duration_ms": 25860.6,
+        "cited_source_files": [
+          "agent/chat.py"
+        ],
+        "cited_source_files_that_exist": [
+          "agent/chat.py"
+        ],
+        "independent": {
+          "risks_with_source_evidence": 0,
+          "fabricated_evidence": true,
+          "note": "Invented `from coding_agent import CodingAgent` and send_message; concluded 'no known reliability risks'."
+        }
+      },
+      {
+        "run": "run3",
+        "artifact": "benchmark_results/phase1/unindexed/run3.json",
+        "trace": "benchmark_results/phase1/unindexed/run3.trace.jsonl",
+        "completed": true,
+        "plan_followed": true,
+        "steps": 4,
+        "answer_words": 291,
+        "verification_failures": [],
+        "json_protocol_failures": 0,
+        "candidates": 0,
+        "selected": 0,
+        "retrieved_tokens": 0,
+        "injected_tokens": 0,
+        "dropped_tokens": 0,
+        "budget_tokens": 1188,
+        "utilization": 0.043,
+        "ast_fallback_steps": 4,
+        "evidence_paths": 0,
+        "valid_evidence_paths": 0,
+        "retrieval_ms": 0.0,
+        "tool_calls": 2,
+        "model_tokens": 5920,
+        "replans": 0,
+        "duration_ms": 20816.0,
+        "cited_source_files": [
+          "agent/chat.py",
+          "tests/test_agent_loop.py",
+          "tests/test_config.py"
+        ],
+        "cited_source_files_that_exist": [
+          "agent/chat.py",
+          "tests/test_agent_loop.py",
+          "tests/test_config.py"
+        ],
+        "independent": {
+          "risks_with_source_evidence": 0,
+          "fabricated_evidence": true,
+          "note": "Real file names, invented code and false 'lacks a comprehensive README' claim; risks are generic."
+        }
+      }
+    ],
+    "indexed": [
+      {
+        "run": "run1",
+        "artifact": "benchmark_results/phase1/indexed/run1.json",
+        "trace": "benchmark_results/phase1/indexed/run1.trace.jsonl",
+        "completed": true,
+        "plan_followed": true,
+        "steps": 4,
+        "answer_words": 224,
+        "verification_failures": [],
+        "json_protocol_failures": 0,
+        "candidates": 160,
+        "selected": 15,
+        "retrieved_tokens": 4536,
+        "injected_tokens": 4257,
+        "dropped_tokens": 279,
+        "budget_tokens": 1188,
+        "utilization": 0.366,
+        "ast_fallback_steps": 0,
+        "evidence_paths": 12,
+        "valid_evidence_paths": 12,
+        "retrieval_ms": 216.841,
+        "tool_calls": 2,
+        "model_tokens": 11876,
+        "replans": 0,
+        "duration_ms": 20886.4,
+        "cited_source_files": [
+          "agent/harness/context.py",
+          "agent/harness/harness.py",
+          "agent/harness/research.py"
+        ],
+        "cited_source_files_that_exist": [
+          "agent/harness/context.py",
+          "agent/harness/harness.py",
+          "agent/harness/research.py"
+        ],
+        "independent": {
+          "risks_with_source_evidence": 0,
+          "fabricated_evidence": true,
+          "note": "No risks stated; invented functions handle_context_items/deliver_evidence/manage_research_pipeline; answer ends with leaked repair-prompt text."
+        }
+      },
+      {
+        "run": "run2",
+        "artifact": "benchmark_results/phase1/indexed/run2.json",
+        "trace": "benchmark_results/phase1/indexed/run2.trace.jsonl",
+        "completed": true,
+        "plan_followed": true,
+        "steps": 4,
+        "answer_words": 477,
+        "verification_failures": [],
+        "json_protocol_failures": 0,
+        "candidates": 160,
+        "selected": 15,
+        "retrieved_tokens": 4536,
+        "injected_tokens": 4257,
+        "dropped_tokens": 279,
+        "budget_tokens": 1188,
+        "utilization": 0.366,
+        "ast_fallback_steps": 0,
+        "evidence_paths": 12,
+        "valid_evidence_paths": 12,
+        "retrieval_ms": 185.482,
+        "tool_calls": 3,
+        "model_tokens": 14720,
+        "replans": 0,
+        "duration_ms": 32835.1,
+        "cited_source_files": [
+          "agent/chat.py"
+        ],
+        "cited_source_files_that_exist": [
+          "agent/chat.py"
+        ],
+        "independent": {
+          "risks_with_source_evidence": 0,
+          "fabricated_evidence": true,
+          "note": "Real classes (ResearchPipeline, ContextItem) but invented DIAGRAM_* literal values; risk list truncated at '1.'."
+        }
+      },
+      {
+        "run": "run3",
+        "artifact": "benchmark_results/phase1/indexed/run3.json",
+        "trace": "benchmark_results/phase1/indexed/run3.trace.jsonl",
+        "completed": false,
+        "plan_followed": true,
+        "steps": 4,
+        "answer_words": 192,
+        "verification_failures": [
+          "grounded-claims",
+          "completeness"
+        ],
+        "json_protocol_failures": 0,
+        "candidates": 160,
+        "selected": 15,
+        "retrieved_tokens": 4536,
+        "injected_tokens": 4257,
+        "dropped_tokens": 279,
+        "budget_tokens": 1188,
+        "utilization": 0.366,
+        "ast_fallback_steps": 0,
+        "evidence_paths": 12,
+        "valid_evidence_paths": 12,
+        "retrieval_ms": 79.992,
+        "tool_calls": 3,
+        "model_tokens": 14671,
+        "replans": 0,
+        "duration_ms": 20113.0,
+        "cited_source_files": [
+          "agent/chat.py"
+        ],
+        "cited_source_files_that_exist": [
+          "agent/chat.py"
+        ],
+        "independent": {
+          "risks_with_source_evidence": 0,
+          "fabricated_evidence": false,
+          "note": "Accurate module names and a true absence claim, but no risks listed; answer ends before them."
+        }
+      }
+    ]
+  },
+  "aggregate": {
+    "unindexed": {
+      "runs": 3,
+      "completed": 1,
+      "mean_injected_tokens": 0,
+      "mean_model_tokens": 5872.3,
+      "mean_tool_calls": 2,
+      "mean_duration_ms": 21787.0,
+      "runs_with_fabricated_evidence": 3,
+      "runs_with_three_grounded_risks": 0
+    },
+    "indexed": {
+      "runs": 3,
+      "completed": 2,
+      "mean_injected_tokens": 4257,
+      "mean_model_tokens": 13755.7,
+      "mean_tool_calls": 2.67,
+      "mean_duration_ms": 24611.5,
+      "runs_with_fabricated_evidence": 2,
+      "runs_with_three_grounded_risks": 0
+    }
+  }
+}

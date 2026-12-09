@@ -11,12 +11,14 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import hashlib
 import json
 import math
 import re
 import sqlite3
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Protocol, Sequence
@@ -150,6 +152,28 @@ REQUIRED_TABLES = frozenset({"chunks", "symbols"})
 REQUIRED_SYMBOL_COLUMNS = frozenset(
     {"name", "name_lower", "path", "start_line", "end_line", "kind", "text", "doc"}
 )
+
+
+@dataclass(frozen=True)
+class RetrievalStats:
+    """What one search considered and what it handed back.
+
+    ``candidates`` counts everything the ranking looked at (bm25 rows, symbol
+    hits, prose hits); ``selected`` is what survived the gate and the limits.
+    The pair is what separates "retrieval found nothing" from "retrieval found
+    something the budget or the gate dropped".
+    """
+
+    query: str
+    candidates: int = 0
+    selected: int = 0
+    chars: int = 0
+    duration_ms: float = 0.0
+    paths: tuple[str, ...] = ()
+
+    @property
+    def tokens(self) -> int:
+        return 0 if not self.chars else max(1, (self.chars + 3) // 4)
 
 
 @dataclass(frozen=True)
@@ -432,6 +456,7 @@ class RepoIndex:
 
     def _iter_rows(
         self,
+        collector: list[tuple[str, str]] | None = None,
     ) -> Iterator[
         tuple[
             list[tuple[str, int, int, str, str]],
@@ -441,7 +466,9 @@ class RepoIndex:
         """Chunk and symbol rows per file, parsed once.
 
         One pass matters twice: ``git ls-files`` runs once instead of twice,
-        and a module is parsed once instead of once per row kind.
+        and a module is parsed once instead of once per row kind. ``collector``
+        receives each file's ``(path, content digest)`` for the index's build
+        fingerprint, so staleness can see an edited tree without a second walk.
         """
         root = self.root.resolve()
         for path in self._tracked_files():
@@ -457,6 +484,10 @@ class RepoIndex:
                 relative = path.resolve().relative_to(root).as_posix()
             except ValueError:
                 relative = path.as_posix()
+            if collector is not None:
+                collector.append(
+                    (relative, hashlib.sha1(text.encode("utf-8")).hexdigest())
+                )
 
             chunks = list(self._window_chunks(relative, text))
             symbols: list[tuple[str, str, int, int, str, str, str]] = []
@@ -650,7 +681,8 @@ class RepoIndex:
             connection.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT)")
             rows: list[tuple[str, int, int, str, str]] = []
             symbols: list[tuple[str, str, str, int, int, str, str, str]] = []
-            for file_chunks, file_symbols in self._iter_rows():
+            indexed_files: list[tuple[str, str]] = []
+            for file_chunks, file_symbols in self._iter_rows(indexed_files):
                 rows.extend(file_chunks)
                 symbols.extend(
                     (name, name.lower(), path, start, end, kind, text, doc)
@@ -674,12 +706,42 @@ class RepoIndex:
                     ("root", str(self.root.resolve())),
                     ("chunks", str(len(rows))),
                     ("symbols", str(len(symbols))),
+                    # The commit alone cannot see an edited working tree. The
+                    # per-file digests can, and unlike one aggregate digest
+                    # they do not depend on the reader's exclude patterns.
+                    ("files", str(len(indexed_files))),
+                    (
+                        "file_digests",
+                        json.dumps(dict(sorted(indexed_files)), sort_keys=True),
+                    ),
                 ],
             )
             connection.commit()
             return len(rows)
         finally:
             connection.close()
+
+    def _changed_files(self, recorded: dict[str, str], limit: int = 5) -> list[str]:
+        """Indexed files whose content no longer matches the build record.
+
+        Only files the index actually covers are checked, so a reader with
+        different exclude patterns (or none) still reports the same staleness
+        as the build that wrote the record.
+        """
+        root = self.root.resolve()
+        changed: list[str] = []
+        for relative, digest in sorted(recorded.items()):
+            path = root / relative
+            try:
+                data = path.read_bytes()
+            except OSError:
+                changed.append(f"{relative} (missing)")
+            else:
+                if hashlib.sha1(data).hexdigest() != digest:
+                    changed.append(relative)
+            if len(changed) >= limit:
+                break
+        return changed
 
     def _git_head(self) -> str | None:
         try:
@@ -693,26 +755,71 @@ class RepoIndex:
         except (OSError, subprocess.CalledProcessError):
             return None
 
-    def stale_reason(self) -> str | None:
-        """A warning when the index was built for a different commit."""
+    def metadata(self) -> dict[str, str]:
+        """The index's own build record (commit, root, counts, fingerprint)."""
         connection = self._connect()
         try:
-            meta = dict(
+            return dict(
                 connection.execute("SELECT key, value FROM index_meta").fetchall()
             )
         except sqlite3.Error:
-            return None
+            return {}
         finally:
             connection.close()
+
+    def revision(self) -> str:
+        """The commit the index was built at, or "" when unknown."""
+        return self.metadata().get("commit") or ""
+
+    def indexed_root(self) -> str | None:
+        """The directory tree this index actually covers, or None if unknown."""
+        root = self.metadata().get("root") or ""
+        return root or None
+
+    def stale_reason(self) -> str | None:
+        """A warning when the index no longer matches the tree it describes.
+
+        Two independent checks: the commit moved, or the files the index covers
+        changed without a commit. Older indexes have no fingerprint, so only
+        the commit check applies to them.
+        """
+        meta = self.metadata()
+        reasons: list[str] = []
 
         built = meta.get("commit") or ""
         head = self._git_head() or ""
         if built and head and built != head:
-            return (
-                f"index was built at {built[:8]}, repository is at {head[:8]}; "
-                f"{self._rebuild_hint()}"
+            reasons.append(
+                f"index was built at {built[:8]}, repository is at {head[:8]}"
             )
+
+        recorded = meta.get("file_digests") or ""
+        if recorded:
+            try:
+                recorded_files = json.loads(recorded)
+            except json.JSONDecodeError:
+                recorded_files = {}
+            if isinstance(recorded_files, dict) and recorded_files:
+                changed = self._changed_files(recorded_files)
+                if changed:
+                    shown = ", ".join(changed[:3])
+                    reasons.append(
+                        "indexed files changed in the working tree since it was "
+                        f"built ({shown})"
+                    )
+
+        if reasons:
+            return "; ".join(reasons) + f"; {self._rebuild_hint()}"
         return None
+
+    def close(self) -> None:
+        """Release index resources.
+
+        The retriever opens one read-only connection per search and closes it
+        before returning, so there is nothing held between calls; this exists
+        so a caller that opened an index can always release it in a ``finally``
+        and so a future pooled implementation has a seam that is already used.
+        """
 
     # -- reading --------------------------------------------------------
     def _rebuild_hint(self) -> str:
@@ -1038,13 +1145,64 @@ class RepoIndex:
         max_chars: int = DEFAULT_MAX_CHARS,
     ) -> list[Chunk]:
         """Chunks worth showing, at most one per file and within max_chars."""
+        chunks, _stats = self.search_with_stats(
+            query,
+            limit=limit,
+            min_score=min_score,
+            min_coverage=min_coverage,
+            max_chars=max_chars,
+        )
+        return chunks
+
+    def search_with_stats(
+        self,
+        query: str,
+        *,
+        limit: int = DEFAULT_RETRIEVAL_LIMIT,
+        min_score: float = DEFAULT_MIN_SCORE,
+        min_coverage: int = DEFAULT_MIN_COVERAGE,
+        max_chars: int = DEFAULT_MAX_CHARS,
+    ) -> tuple[list[Chunk], RetrievalStats]:
+        """``search`` plus what it considered, what it kept and how long it took.
+
+        Callers that only need excerpts use ``search``; evidence telemetry uses
+        this, because "nothing was retrieved" and "eight candidates failed the
+        gate" are different failures.
+        """
+        started = time.perf_counter()
+        chunks, candidates = self._search(
+            query,
+            limit=limit,
+            min_score=min_score,
+            min_coverage=min_coverage,
+            max_chars=max_chars,
+        )
+        return chunks, RetrievalStats(
+            query=query,
+            candidates=candidates,
+            selected=len(chunks),
+            chars=sum(len(chunk.text) for chunk in chunks),
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            paths=tuple(chunk.location for chunk in chunks),
+        )
+
+    def _search(
+        self,
+        query: str,
+        *,
+        limit: int,
+        min_score: float,
+        min_coverage: int,
+        max_chars: int,
+    ) -> tuple[list[Chunk], int]:
+        """Rank, gate and truncate; returns the kept chunks and candidates seen."""
         if limit < 1 or max_chars < 1:
             raise ValueError("limit and max_chars must be positive")
         if min_coverage < 1:
             raise ValueError("min_coverage must be positive")
         terms = query_terms(query)
         if not terms:
-            return []
+            return [], 0
 
         # Each term is a quoted phrase so punctuation cannot break the MATCH
         # syntax, and OR keeps recall high. Ranking is coverage first (how many
@@ -1057,7 +1215,7 @@ class RepoIndex:
                 "SELECT COUNT(*) FROM chunks"
             ).fetchone()[0]
             if not total:
-                return []
+                return [], 0
             weights = self._term_weights(connection, terms)
             rows = connection.execute(
                 "SELECT path, start_line, end_line, kind, text, "
@@ -1102,6 +1260,7 @@ class RepoIndex:
 
         # A one-term question cannot match two terms; never ask for more
         # coverage than the query can supply.
+        candidates = len(rows) + len(symbol_hits) + len(prose_hits)
         required = min(min_coverage, len(terms))
         scored: list[tuple[float, int, float, str, int, int, str, str]] = []
         for path, start, end, kind, text, rank in rows:
@@ -1173,7 +1332,38 @@ class RepoIndex:
                 used += len(hit.text)
                 if len(kept) >= limit:
                     break
-        return kept
+        return kept, candidates
+
+
+def index_root_problem(index: object, root: str | Path) -> str | None:
+    """Why ``index`` must not answer questions about ``root``, or None.
+
+    One workspace's excerpts are not evidence about another one, and a harness
+    run pointed at a different tree would otherwise cite the wrong sources
+    without saying so. An index that never recorded its root (built by an older
+    version) cannot be checked, so it is allowed rather than guessed at.
+    """
+    probe = getattr(index, "indexed_root", None)
+    if not callable(probe):
+        return None
+    try:
+        indexed = probe()
+    except Exception:  # noqa: BLE001 - an unreadable index is handled elsewhere
+        return None
+    if not indexed:
+        return None
+    try:
+        wanted = Path(root).resolve()
+        covered = Path(indexed).resolve()
+    except (OSError, ValueError):
+        return None
+    if wanted == covered:
+        return None
+    return (
+        f"index was built for {covered}, not {wanted}; excerpts from it would "
+        f"describe another workspace. Rebuild it with: python -m agent.repo_index "
+        f"build --db <path> --root {wanted}"
+    )
 
 
 def open_index(

@@ -17,6 +17,7 @@ from agent.harness.harness import (
     HarnessResult,
     StepOutcome,
     format_result,
+    index_summary,
 )
 from agent.harness.knowledge import KnowledgeIndex
 from agent.harness.memory import MemoryStore
@@ -71,6 +72,7 @@ __all__ = [
     "for_agent",
     "format_plan",
     "format_result",
+    "index_summary",
     "plan_answer",
     "quality_gate",
     "verify_answer",

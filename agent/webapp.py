@@ -56,7 +56,7 @@ from agent.agent_loop import AgentStep, CodingAgent
 from agent.changes import ChangeError, ChangeLog, unified_diff
 from agent.chat import DEFAULT_SYSTEM_PROMPT, ChatSession
 from agent.config import load_config, string_list
-from agent.harness import STAGES, Harness, HarnessConfig
+from agent.harness import STAGES, Harness, HarnessConfig, index_summary
 from agent.harness.answers import ChatEnhancer
 from agent.harness.codebase import CodebaseMap
 from agent.harness.knowledge import KnowledgeIndex
@@ -85,7 +85,11 @@ from agent.model_server import (
     is_loopback,
 )
 from agent.reliability import CancelledError, CancellationToken
-from agent.repo_index import IndexUnavailableError, open_index
+from agent.repo_index import (
+    IndexUnavailableError,
+    index_root_problem,
+    open_index,
+)
 from agent.security import AuditLog, Policy
 from agent.session_store import SessionStore
 from agent.task_store import TaskStore
@@ -900,6 +904,32 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             raise _HTTPError(HTTPStatus.BAD_REQUEST, str(exc))
 
+        # One index serves chat and harness: it opens a read-only connection
+        # per search, so a shared object is thread-safe, and the run lock below
+        # serialises harness runs on top of that. It is only offered to a run
+        # whose root it actually covers: excerpts from another tree would be
+        # cited as evidence about this one.
+        index = None
+        index_state: dict[str, Any] = {
+            "enabled": False,
+            "revision": None,
+            "stale": None,
+            "reason": "no --repo-index was given; AST records only",
+        }
+        if self.app.retriever is not None:
+            problem = index_root_problem(self.app.retriever, workspace.root)
+            if problem:
+                index_state["reason"] = problem
+            else:
+                index = self.app.retriever
+                info = index_summary(index, workspace.root)
+                index_state.update(
+                    enabled=True,
+                    revision=info["revision"],
+                    stale=info["stale"],
+                    reason="",
+                )
+
         if not self.app.harness_lock.acquire(blocking=False):
             raise _HTTPError(
                 HTTPStatus.CONFLICT, "a harness run is already in progress"
@@ -933,6 +963,7 @@ class Handler(BaseHTTPRequestHandler):
                 ),
                 research=research,
                 on_event=self._event,
+                index=index,
             )
             self._start_sse()
             try:
@@ -944,6 +975,7 @@ class Handler(BaseHTTPRequestHandler):
                         "max_steps": max_steps,
                         "run_tests": run_tests,
                         "online": online,
+                        "index": index_state,
                     },
                 )
                 result = harness.run(prompt)
@@ -967,6 +999,7 @@ class Handler(BaseHTTPRequestHandler):
                         "tokens": result.tokens,
                         "context_tokens": result.context_tokens,
                         "context_budget": harness.context_budget(),
+                        "evidence": result.evidence or {},
                         "routes": list(result.routes),
                         "metrics": result.metrics or {},
                         "evaluation": result.evaluation.as_dict(),
@@ -1565,6 +1598,9 @@ def main(argv: Sequence[str] | None = None, *, client: Any | None = None) -> int
         except IndexUnavailableError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        reason = retriever.stale_reason()
+        if reason is not None:
+            print(f"warning: {reason}", file=sys.stderr)
 
     try:
         app = App(

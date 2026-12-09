@@ -174,6 +174,40 @@ of the loop:
 The harness keeps its own plan/verify pipeline but runs every specialist step
 through the same loop, so protocol fixes and budget rules apply in both places.
 
+### Repository evidence in the harness
+
+A harness run reads repository evidence from two places. The AST code map gives
+one-line symbol records (`class ChatSession at agent/chat.py:459`). The FTS index
+gives real source excerpts with their paths and line ranges. Without an index a
+run still works, but it only has the symbol records — so it can name a function
+and cannot quote it.
+
+```bash
+make harness-index                      # build state/index.sqlite3 from the tree
+make harness-index-status               # commit, chunk count and staleness
+make harness GOAL="..."                 # AST records only (no index)
+make harness-indexed GOAL="..."         # the same task with source excerpts
+```
+
+The CLI takes the index explicitly:
+
+```bash
+python3 -m agent.harness --repo-index state/index.sqlite3 "where is the session turn lock defined"
+```
+
+`--repo-index` is validated before the first model call: a missing, empty or
+out-of-date index is an error, never a silent fallback to the AST map, and an
+index built for a different root is refused rather than quoted. The run prints
+the index revision and warns when the working tree changed since it was built.
+Every run ends with an `Evidence:` line (candidates, excerpts selected, tokens
+injected and dropped, budget used); `--json` carries the same numbers under
+`evidence`, and the web app's start and done events include them too.
+
+The web app reuses its `--repo-index` retriever for harness runs whose root it
+covers, and reports `index.enabled: false` with a reason for any other root.
+`ContextItem.origin` records where each item came from (`ast`, `index`, ...), so
+a package of symbol names is never mistaken for a package of source excerpts.
+
 ## Benchmarks
 
 The eval suites write a JSON record of every run to

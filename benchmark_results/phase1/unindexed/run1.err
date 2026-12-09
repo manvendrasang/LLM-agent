@@ -1,0 +1,1 @@
+index: none (no --repo-index); repository questions get AST records only, not source excerpts

@@ -1,0 +1,2 @@
+index: state/index.sqlite3 at e7481b95 (2879 chunks)
+warning: indexed files changed in the working tree since it was built; rebuild it with: python -m agent.repo_index build --db state/index.sqlite3
