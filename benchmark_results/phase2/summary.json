@@ -1,0 +1,194 @@
+{
+  "phase": 2,
+  "kind": "verification-summary",
+  "baseline": {
+    "repository_commit": "e7635641c096ba53aa719d77ead54e3ff4495db3",
+    "phase1_commit": "e763564 (repo evidence integration)",
+    "model": "qwen2.5-coder-3b, Q4_K - Medium, llama-server ctx 8192, parallel 1",
+    "harness_decoding": {
+      "temperature": 0.2,
+      "seed": null,
+      "max_tokens": 700,
+      "max_steps": 8,
+      "max_replans": 1,
+      "run_tests": false
+    },
+    "harness_index": {
+      "db": "state/index.sqlite3",
+      "chunks": 2748,
+      "symbols": 2193,
+      "files": 81,
+      "revision": "e7481b95"
+    },
+    "frozen_answers": "benchmark_results/phase1/{indexed,unindexed}/run{1,2,3}.json"
+  },
+  "adversarial_suite": {
+    "cases": 62,
+    "splits": {
+      "dev": 38,
+      "heldout": 24
+    },
+    "metrics": {
+      "confusion_matrix": {
+        "accept": {
+          "accept": 21,
+          "reject": 0,
+          "unverified": 0
+        },
+        "reject": {
+          "accept": 0,
+          "reject": 37,
+          "unverified": 0
+        },
+        "unverified": {
+          "accept": 0,
+          "reject": 0,
+          "unverified": 4
+        }
+      },
+      "by_group": {
+        "positive": {
+          "cases": 19,
+          "matched": 19,
+          "accept": 19,
+          "reject": 0,
+          "unverified": 0,
+          "accuracy": 1.0
+        },
+        "deliverable": {
+          "cases": 9,
+          "matched": 9,
+          "accept": 2,
+          "reject": 7,
+          "unverified": 0,
+          "accuracy": 1.0
+        },
+        "excerpt": {
+          "cases": 9,
+          "matched": 9,
+          "accept": 0,
+          "reject": 9,
+          "unverified": 0,
+          "accuracy": 1.0
+        },
+        "symbol": {
+          "cases": 6,
+          "matched": 6,
+          "accept": 0,
+          "reject": 6,
+          "unverified": 0,
+          "accuracy": 1.0
+        },
+        "citation": {
+          "cases": 12,
+          "matched": 12,
+          "accept": 0,
+          "reject": 12,
+          "unverified": 0,
+          "accuracy": 1.0
+        },
+        "contamination": {
+          "cases": 3,
+          "matched": 3,
+          "accept": 0,
+          "reject": 3,
+          "unverified": 0,
+          "accuracy": 1.0
+        },
+        "semantic": {
+          "cases": 4,
+          "matched": 4,
+          "accept": 0,
+          "reject": 0,
+          "unverified": 4,
+          "accuracy": 1.0
+        }
+      },
+      "fabrication_detection_recall": 1.0,
+      "fabrication_detection_precision": 1.0,
+      "citation_validation_accuracy": 1.0,
+      "excerpt_verification_accuracy": 1.0,
+      "deliverable_detection_accuracy": 1.0,
+      "contamination_detection_accuracy": 1.0,
+      "false_acceptance_rate": 0.0,
+      "false_rejection_rate": 0.0,
+      "acceptance_rate_on_valid_answers": 1.0,
+      "unverifiable_claim_rate": 0.0877,
+      "verification_coverage": 0.6613,
+      "verification_latency_ms": {
+        "mean": 2.994,
+        "p50": 1.325,
+        "p95": 10.555
+      },
+      "deterministic_claim_checks": {
+        "cases": 30,
+        "note": "citation, excerpt and symbol verdicts; not semantic correctness"
+      },
+      "semantic_inference_assessment": {
+        "cases": 4,
+        "reported_unverified": 4,
+        "note": "a semantic conclusion is never reported as deterministically proven"
+      }
+    }
+  },
+  "held_out": {
+    "cases": 24,
+    "splits": {
+      "dev": 0,
+      "heldout": 24
+    },
+    "metrics": {
+      "confusion_matrix": {
+        "accept": {
+          "accept": 9,
+          "reject": 0,
+          "unverified": 0
+        },
+        "reject": {
+          "accept": 0,
+          "reject": 13,
+          "unverified": 0
+        },
+        "unverified": {
+          "accept": 0,
+          "reject": 0,
+          "unverified": 2
+        }
+      },
+      "fabrication_detection_recall": 1.0,
+      "fabrication_detection_precision": 1.0,
+      "false_acceptance_rate": 0.0,
+      "false_rejection_rate": 0.0,
+      "acceptance_rate_on_valid_answers": 1.0,
+      "unverifiable_claim_rate": 0.1429,
+      "verification_coverage": 0.625,
+      "verification_latency_ms": {
+        "mean": 3.584,
+        "p50": 1.446,
+        "p95": 15.088
+      }
+    }
+  },
+  "frozen_comparison": {
+    "runs": 6,
+    "recorded_completed": 3,
+    "legacy_completed": 3,
+    "legacy_reproduces_recorded": 6,
+    "new_completed": 0,
+    "fabricated_runs": 5,
+    "fabricated_evidence_detected_by_new": 5,
+    "false_completions_legacy": 3,
+    "false_completions_new": 0
+  },
+  "live_evaluation": {
+    "status": "not run",
+    "reason": "no inference server on 127.0.0.1:8080 at the time of this phase",
+    "command": "make phase2-live",
+    "artifacts": "benchmark_results/phase2/live/"
+  },
+  "repair_behaviour": {
+    "budget": "one rewrite per run",
+    "invoked_in_offline_work": false,
+    "note": "the offline comparison re-grades recorded answers; it makes no model calls, so no repair is invoked"
+  }
+}

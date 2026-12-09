@@ -9,7 +9,9 @@ from agent.harness.context import (
     ContextPlan,
     ContextPlanner,
 )
+from agent.harness.claims import Diagnostic
 from agent.harness.evaluation import Evaluation, assess
+from agent.harness.evidence import EvidenceEntry, EvidenceRegistry
 from agent.harness.harness import (
     STAGES,
     Harness,
@@ -23,6 +25,12 @@ from agent.harness.knowledge import KnowledgeIndex
 from agent.harness.memory import MemoryStore
 from agent.harness.orchestrator import Orchestrator, Plan, classify, format_plan
 from agent.harness.registry import ToolRegistry
+from agent.harness.requirements import (
+    Requirement,
+    RequirementResult,
+    derive_requirements,
+    evaluate_requirements,
+)
 from agent.harness.research import ResearchPipeline, Source, StaticProvider
 from agent.harness.specialists import SPECIALISTS, for_agent
 from agent.harness.tasks import TaskManager, TaskRecord
@@ -31,6 +39,7 @@ from agent.harness.verify import (
     ValidationDecision,
     VerificationReport,
     check_code_symbols,
+    final_report,
     quality_gate,
     verify_answer,
 )
@@ -44,7 +53,10 @@ __all__ = [
     "ContextPackage",
     "ContextPlan",
     "ContextPlanner",
+    "Diagnostic",
     "Evaluation",
+    "EvidenceEntry",
+    "EvidenceRegistry",
     "Harness",
     "HarnessConfig",
     "HarnessResult",
@@ -54,6 +66,8 @@ __all__ = [
     "MetricsStore",
     "Orchestrator",
     "Plan",
+    "Requirement",
+    "RequirementResult",
     "ResearchPipeline",
     "SPECIALISTS",
     "Source",
@@ -69,6 +83,9 @@ __all__ = [
     "assess",
     "check_code_symbols",
     "classify",
+    "derive_requirements",
+    "evaluate_requirements",
+    "final_report",
     "for_agent",
     "format_plan",
     "format_result",

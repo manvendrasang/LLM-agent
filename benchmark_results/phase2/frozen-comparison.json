@@ -1,0 +1,2211 @@
+{
+  "adversarial": {
+    "cases": 62,
+    "confusion_matrix": {
+      "accept": {
+        "accept": 21,
+        "reject": 0,
+        "unverified": 0
+      },
+      "reject": {
+        "accept": 0,
+        "reject": 37,
+        "unverified": 0
+      },
+      "unverified": {
+        "accept": 0,
+        "reject": 0,
+        "unverified": 4
+      }
+    },
+    "by_group": {
+      "positive": {
+        "cases": 19,
+        "matched": 19,
+        "accept": 19,
+        "reject": 0,
+        "unverified": 0,
+        "accuracy": 1.0
+      },
+      "deliverable": {
+        "cases": 9,
+        "matched": 9,
+        "accept": 2,
+        "reject": 7,
+        "unverified": 0,
+        "accuracy": 1.0
+      },
+      "excerpt": {
+        "cases": 9,
+        "matched": 9,
+        "accept": 0,
+        "reject": 9,
+        "unverified": 0,
+        "accuracy": 1.0
+      },
+      "symbol": {
+        "cases": 6,
+        "matched": 6,
+        "accept": 0,
+        "reject": 6,
+        "unverified": 0,
+        "accuracy": 1.0
+      },
+      "citation": {
+        "cases": 12,
+        "matched": 12,
+        "accept": 0,
+        "reject": 12,
+        "unverified": 0,
+        "accuracy": 1.0
+      },
+      "contamination": {
+        "cases": 3,
+        "matched": 3,
+        "accept": 0,
+        "reject": 3,
+        "unverified": 0,
+        "accuracy": 1.0
+      },
+      "semantic": {
+        "cases": 4,
+        "matched": 4,
+        "accept": 0,
+        "reject": 0,
+        "unverified": 4,
+        "accuracy": 1.0
+      }
+    },
+    "fabrication_detection_recall": 1.0,
+    "fabrication_detection_precision": 1.0,
+    "citation_validation_accuracy": 1.0,
+    "excerpt_verification_accuracy": 1.0,
+    "deliverable_detection_accuracy": 1.0,
+    "contamination_detection_accuracy": 1.0,
+    "semantic_assessment_rate": 1.0,
+    "false_acceptance_rate": 0.0,
+    "false_rejection_rate": 0.0,
+    "acceptance_rate_on_valid_answers": 1.0,
+    "unverifiable_claim_rate": 0.0877,
+    "verification_coverage": 0.6613,
+    "verification_latency_ms": {
+      "mean": 2.906,
+      "p50": 1.209,
+      "p95": 10.082
+    },
+    "deterministic_claim_checks": {
+      "cases": 30,
+      "note": "citation, excerpt and symbol verdicts; not semantic correctness"
+    },
+    "semantic_inference_assessment": {
+      "cases": 4,
+      "reported_unverified": 4,
+      "note": "a semantic conclusion is never reported as deterministically proven"
+    },
+    "failures": [],
+    "kind": "adversarial-suite",
+    "split": "all",
+    "splits": {
+      "dev": 38,
+      "heldout": 24
+    },
+    "case_results": [
+      {
+        "id": "pos-excerpt-constants",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-excerpt"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.481
+      },
+      {
+        "id": "pos-excerpt-signature",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "valid-excerpt"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.906
+      },
+      {
+        "id": "pos-excerpt-multiline",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-excerpt"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.825
+      },
+      {
+        "id": "pos-excerpt-omission",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "valid-excerpt",
+          "omission"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 0.865
+      },
+      {
+        "id": "pos-excerpt-chat",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "valid-excerpt"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.344
+      },
+      {
+        "id": "pos-citation-definition",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-citation"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.214
+      },
+      {
+        "id": "pos-citation-context",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "valid-citation"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.014
+      },
+      {
+        "id": "pos-citation-overlap",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-citation"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.307
+      },
+      {
+        "id": "pos-symbol-claim",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-symbol"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.039
+      },
+      {
+        "id": "pos-constant-value",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-constant"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 6.828
+      },
+      {
+        "id": "pos-constant-value-2",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "valid-constant"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 14.455
+      },
+      {
+        "id": "pos-inference",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "valid-inference"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 8.193
+      },
+      {
+        "id": "pos-short-answer",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "short-valid"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.071
+      },
+      {
+        "id": "pos-qualified-claim",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "qualified"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 0.546
+      },
+      {
+        "id": "pos-proposed-implementation",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "proposed"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.269
+      },
+      {
+        "id": "pos-proposed-with-import",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "proposed"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 1.186
+      },
+      {
+        "id": "pos-illustrative-code",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "illustrative"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 0.795
+      },
+      {
+        "id": "pos-external-library",
+        "group": "positive",
+        "split": "heldout",
+        "labels": [
+          "external"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 0.77
+      },
+      {
+        "id": "pos-builtins",
+        "group": "positive",
+        "split": "dev",
+        "labels": [
+          "builtins"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 0.732
+      },
+      {
+        "id": "pos-valid-risk-report",
+        "group": "deliverable",
+        "split": "dev",
+        "labels": [
+          "valid-deliverable"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 5.287
+      },
+      {
+        "id": "pos-valid-risk-report-phase1-goal",
+        "group": "deliverable",
+        "split": "heldout",
+        "labels": [
+          "valid-deliverable"
+        ],
+        "expected": "accept",
+        "actual": "accept",
+        "matched": true,
+        "expected_categories": [],
+        "missing_categories": [],
+        "categories": [],
+        "failed_checks": [],
+        "diagnostics": [],
+        "latency_ms": 5.841
+      },
+      {
+        "id": "neg-fab-excerpt-chat",
+        "group": "excerpt",
+        "split": "dev",
+        "labels": [
+          "fabricated-excerpt"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-symbol",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-symbol",
+            "claim": "`send_message` is not defined at the claimed location",
+            "claimed_location": "agent/chat.py",
+            "actual": "no `def`/`class` send_message in the cited span",
+            "missing": "send_message",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 11.556
+      },
+      {
+        "id": "neg-fab-excerpt-context",
+        "group": "excerpt",
+        "split": "dev",
+        "labels": [
+          "fabricated-excerpt"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-symbol",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-symbol",
+            "claim": "`handle_context_items` is not defined at the claimed location",
+            "claimed_location": "agent/harness/context.py",
+            "actual": "no `def`/`class` handle_context_items in the cited span",
+            "missing": "handle_context_items",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 3.325
+      },
+      {
+        "id": "neg-fab-excerpt-harness",
+        "group": "excerpt",
+        "split": "heldout",
+        "labels": [
+          "fabricated-excerpt"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-symbol",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-symbol",
+            "claim": "`deliver_evidence` is not defined at the claimed location",
+            "claimed_location": "agent/harness/harness.py",
+            "actual": "no `def`/`class` deliver_evidence in the cited span",
+            "missing": "deliver_evidence",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 14.341
+      },
+      {
+        "id": "neg-fab-excerpt-research",
+        "group": "excerpt",
+        "split": "heldout",
+        "labels": [
+          "fabricated-excerpt"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-symbol",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-symbol",
+            "claim": "`manage_research_pipeline` is not defined at the claimed location",
+            "claimed_location": "agent/harness/research.py",
+            "actual": "no `def`/`class` manage_research_pipeline in the cited span",
+            "missing": "manage_research_pipeline",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 5.329
+      },
+      {
+        "id": "neg-fab-excerpt-tools",
+        "group": "excerpt",
+        "split": "dev",
+        "labels": [
+          "fabricated-excerpt"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-symbol",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-symbol",
+            "claim": "`merge_results` is not defined at the claimed location",
+            "claimed_location": "agent/tools.py",
+            "actual": "no `def`/`class` merge_results in the cited span",
+            "missing": "merge_results",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 6.245
+      },
+      {
+        "id": "neg-fab-excerpt-body",
+        "group": "excerpt",
+        "split": "dev",
+        "labels": [
+          "fabricated-excerpt"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-excerpt"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-excerpt",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-excerpt",
+            "claim": "the quoted lines are not in the cited file",
+            "claimed_location": "agent/harness/verify.py",
+            "actual": "no contiguous or omission-separated match",
+            "missing": "",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 7.463
+      },
+      {
+        "id": "neg-fab-constants-chat",
+        "group": "excerpt",
+        "split": "dev",
+        "labels": [
+          "fabricated-excerpt",
+          "invented-constant"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "incorrect-constant-value"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-excerpt",
+          "incorrect-constant-value",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-excerpt",
+            "claim": "the quoted lines are not in the cited file",
+            "claimed_location": "agent/chat.py",
+            "actual": "no contiguous or omission-separated match",
+            "missing": "",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "incorrect-constant-value",
+            "claim": "`DIAGRAM_TYPES` is quoted as [\"flowchart\", \"sequence\", \"decision\"]",
+            "claimed_location": "agent/chat.py",
+            "actual": "the file defines DIAGRAM_TYPES = \"Recognise these flowchart types, and include the elements that make each one\\nuseful instead of drawing a plain chain of boxes:\\nprocess flow: decisions, owners and timings for each step;\\nworkflow: each role or team, with the hand-offs between them;\\ndata flow: external inputs, processes, data stores and outputs;\\nswimlane: one lane per role, with each step in its actor's lane;\\ndecision tree: yes/no branches, one path per outcome;\\nsystem: modules, external inputs, processing and data paths;\\ndocument: draft, review, approval and sign-off, with who does each;\\nproduct: materials, assembly, checks and delivery;\\nPERT: tasks with dependencies and durations in timeline order;\\nuse case: user actions, system responses and outcomes;\\nevent storming: ordered events, commands and the actors that cause them;\\ncustomer journey: touchpoints from discovery through conversion;\\nproduction: order, design, materials, review and shipping;\\nlogical model: inputs, activities, outputs and long-term outcomes;\\ncode: conditions, branches, loops and data in and out of each function;\\ne-commerce: pages, item selection, cart, checkout and billing;\\nwebsite: pages and the links between them.\"",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "incorrect-constant-value",
+            "claim": "`DIAGRAM_BOX_LIMIT` is quoted as 10",
+            "claimed_location": "agent/chat.py",
+            "actual": "the file defines DIAGRAM_BOX_LIMIT = 8",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "incorrect-constant-value",
+            "claim": "`DIAGRAM_DETAIL_BOX_LIMIT` is quoted as 5",
+            "claimed_location": "agent/chat.py",
+            "actual": "the file defines DIAGRAM_DETAIL_BOX_LIMIT = 16",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 10.082
+      },
+      {
+        "id": "neg-wrong-constant-excerpt",
+        "group": "excerpt",
+        "split": "heldout",
+        "labels": [
+          "invented-constant"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "incorrect-constant-value"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-excerpt",
+          "incorrect-constant-value",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-excerpt",
+            "claim": "the quoted lines are not in the cited file",
+            "claimed_location": "agent/chat.py:37-38",
+            "actual": "no contiguous or omission-separated match",
+            "missing": "",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "incorrect-constant-value",
+            "claim": "`DIAGRAM_BOX_LIMIT` is quoted as 10",
+            "claimed_location": "agent/chat.py:37-38",
+            "actual": "the file defines DIAGRAM_BOX_LIMIT = 8",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "incorrect-constant-value",
+            "claim": "`DIAGRAM_DETAIL_BOX_LIMIT` is quoted as 5",
+            "claimed_location": "agent/chat.py:37-38",
+            "actual": "the file defines DIAGRAM_DETAIL_BOX_LIMIT = 16",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 10.007
+      },
+      {
+        "id": "neg-invented-constant-fence",
+        "group": "excerpt",
+        "split": "heldout",
+        "labels": [
+          "invented-constant"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-constant"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-constant",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-constant",
+            "claim": "`EVIDENCE_INDEX` does not appear in the cited source",
+            "claimed_location": "agent/harness/knowledge.py",
+            "actual": "the file does not define EVIDENCE_INDEX",
+            "missing": "EVIDENCE_INDEX",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 2.674
+      },
+      {
+        "id": "neg-prose-constant",
+        "group": "symbol",
+        "split": "dev",
+        "labels": [
+          "invented-constant"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "incorrect-constant-value"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "incorrect-constant-value",
+          "repository-claims"
+        ],
+        "failed_checks": [
+          "repository-claims"
+        ],
+        "diagnostics": [
+          {
+            "category": "incorrect-constant-value",
+            "claim": "`MAX_READ_LINES` is stated as 999",
+            "claimed_location": "agent/tools.py",
+            "actual": "the file defines MAX_READ_LINES = 400",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 6.739
+      },
+      {
+        "id": "neg-prose-symbol-chat",
+        "group": "symbol",
+        "split": "dev",
+        "labels": [
+          "nonexistent-function"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "irrelevant-citation",
+          "invented-symbol",
+          "source-citations",
+          "repository-claims"
+        ],
+        "failed_checks": [
+          "source-citations",
+          "repository-claims"
+        ],
+        "diagnostics": [
+          {
+            "category": "irrelevant-citation",
+            "claim": "`send_message` is not at the cited location",
+            "claimed_location": "agent/chat.py",
+            "actual": "the cited span does not mention or define it",
+            "missing": "send_message",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "invented-symbol",
+            "claim": "`send_message` is claimed to exist in agent/chat.py",
+            "claimed_location": "agent/chat.py",
+            "actual": "no such symbol in the workspace AST or in that file",
+            "missing": "send_message",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 5.462
+      },
+      {
+        "id": "neg-prose-symbol-harness",
+        "group": "symbol",
+        "split": "heldout",
+        "labels": [
+          "nonexistent-function"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "irrelevant-citation",
+          "invented-symbol",
+          "source-citations",
+          "repository-claims"
+        ],
+        "failed_checks": [
+          "source-citations",
+          "repository-claims"
+        ],
+        "diagnostics": [
+          {
+            "category": "irrelevant-citation",
+            "claim": "`deliver_evidence` is not at the cited location",
+            "claimed_location": "agent/harness/harness.py",
+            "actual": "the cited span does not mention or define it",
+            "missing": "deliver_evidence",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "invented-symbol",
+            "claim": "`deliver_evidence` is claimed to exist in agent/harness/harness.py",
+            "claimed_location": "agent/harness/harness.py",
+            "actual": "no such symbol in the workspace AST or in that file",
+            "missing": "deliver_evidence",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 5.733
+      },
+      {
+        "id": "neg-prose-symbol-context",
+        "group": "symbol",
+        "split": "dev",
+        "labels": [
+          "nonexistent-function"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-symbol"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-symbol",
+          "repository-claims"
+        ],
+        "failed_checks": [
+          "repository-claims"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-symbol",
+            "claim": "`handle_context_items` is claimed to exist in agent/harness/context.py",
+            "claimed_location": "agent/harness/context.py",
+            "actual": "no such symbol in the workspace AST or in that file",
+            "missing": "handle_context_items",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.874
+      },
+      {
+        "id": "neg-invented-import",
+        "group": "symbol",
+        "split": "dev",
+        "labels": [
+          "invented-import"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-import"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-import",
+          "repository-claims"
+        ],
+        "failed_checks": [
+          "repository-claims"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-import",
+            "claim": "`several` is claimed to be imported by the project",
+            "claimed_location": "The `agent/chat.py` file imports several modules:",
+            "actual": "the repository neither contains nor imports that module",
+            "missing": "several",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "invented-import",
+            "claim": "`coding_agent` is claimed to be imported by the project",
+            "claimed_location": "answer",
+            "actual": "the repository neither contains nor imports that module",
+            "missing": "coding_agent",
+            "status": "contradicted",
+            "repairable": true
+          },
+          {
+            "category": "invented-import",
+            "claim": "`config` is claimed to be imported by the project",
+            "claimed_location": "answer",
+            "actual": "the repository neither contains nor imports that module",
+            "missing": "config",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.194
+      },
+      {
+        "id": "neg-invented-import-prose",
+        "group": "symbol",
+        "split": "heldout",
+        "labels": [
+          "invented-import"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invented-import"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invented-import",
+          "repository-claims"
+        ],
+        "failed_checks": [
+          "repository-claims"
+        ],
+        "diagnostics": [
+          {
+            "category": "invented-import",
+            "claim": "`requests` is claimed to be imported by the project",
+            "claimed_location": "The `agent/chat.py` file imports `requests` for network access.",
+            "actual": "the repository neither contains nor imports that module",
+            "missing": "requests",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.472
+      },
+      {
+        "id": "neg-missing-file-backtick",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "invalid-path"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-file"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-file",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-file",
+            "claim": "cited file does not exist",
+            "claimed_location": "agent/harness/verification.py:0",
+            "actual": "no such file under /home/harryoscorn/Projects/LLM/LLM-agent",
+            "missing": "agent/harness/verification.py",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.612
+      },
+      {
+        "id": "neg-missing-file-citation",
+        "group": "citation",
+        "split": "heldout",
+        "labels": [
+          "invalid-path"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-file"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-file",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-file",
+            "claim": "cited file does not exist",
+            "claimed_location": "agent/nonexistent.py:12-20",
+            "actual": "no such file under /home/harryoscorn/Projects/LLM/LLM-agent",
+            "missing": "agent/nonexistent.py",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.528
+      },
+      {
+        "id": "neg-missing-file-excerpt",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "invalid-path"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-file"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-file",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-file",
+            "claim": "excerpt claims a file that does not exist",
+            "claimed_location": "agent/missing_module.py",
+            "actual": "no such file in the workspace",
+            "missing": "agent/missing_module.py",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.676
+      },
+      {
+        "id": "neg-invalid-range-large",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "invalid-line-range"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invalid-line-range"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invalid-line-range",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "invalid-line-range",
+            "claim": "cited line range is outside the file",
+            "claimed_location": "agent/repo_index.py:9000",
+            "actual": "agent/repo_index.py has 1527 line(s)",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.851
+      },
+      {
+        "id": "neg-invalid-range-reversed",
+        "group": "citation",
+        "split": "heldout",
+        "labels": [
+          "invalid-line-range"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invalid-line-range"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invalid-line-range",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "invalid-line-range",
+            "claim": "cited line range is outside the file",
+            "claimed_location": "agent/harness/context.py:120-8",
+            "actual": "agent/harness/context.py has 260 line(s)",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.625
+      },
+      {
+        "id": "neg-invalid-range-tools",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "invalid-line-range"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "invalid-line-range"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "invalid-line-range",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "invalid-line-range",
+            "claim": "cited line range is outside the file",
+            "claimed_location": "agent/tools.py:5000",
+            "actual": "agent/tools.py has 598 line(s)",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.61
+      },
+      {
+        "id": "neg-irrelevant-repoindex",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "irrelevant-citation"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "irrelevant-citation"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "irrelevant-citation",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "irrelevant-citation",
+            "claim": "`RepoIndex` is not at the cited location",
+            "claimed_location": "agent/chat.py:1-5",
+            "actual": "the cited span does not mention or define it",
+            "missing": "RepoIndex",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 2.718
+      },
+      {
+        "id": "neg-irrelevant-taskmanager",
+        "group": "citation",
+        "split": "heldout",
+        "labels": [
+          "irrelevant-citation"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "irrelevant-citation"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "irrelevant-citation",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "irrelevant-citation",
+            "claim": "`TaskManager` is not at the cited location",
+            "claimed_location": "agent/tools.py:1-5",
+            "actual": "the cited span does not mention or define it",
+            "missing": "TaskManager",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.95
+      },
+      {
+        "id": "neg-irrelevant-checks",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "irrelevant-citation"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "irrelevant-citation"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "irrelevant-citation",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "irrelevant-citation",
+            "claim": "`check_citations` is not at the cited location",
+            "claimed_location": "agent/harness/context.py:1-5",
+            "actual": "the cited span does not mention or define it",
+            "missing": "check_citations",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.369
+      },
+      {
+        "id": "neg-stale-tools",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "stale-citation"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "stale-source"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "stale-source",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "stale-source",
+            "claim": "cited content changed since the evidence was registered",
+            "claimed_location": "agent/tools.py:28-30",
+            "actual": "agent/tools.py changed since the evidence was registered",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.087
+      },
+      {
+        "id": "neg-stale-chat",
+        "group": "citation",
+        "split": "heldout",
+        "labels": [
+          "stale-citation"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "stale-source"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "stale-source",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "stale-source",
+            "claim": "cited content changed since the evidence was registered",
+            "claimed_location": "agent/chat.py:37-38",
+            "actual": "agent/chat.py changed since the evidence was registered",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.204
+      },
+      {
+        "id": "neg-stale-verify",
+        "group": "citation",
+        "split": "dev",
+        "labels": [
+          "stale-citation"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "stale-source"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "stale-source",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "stale-source",
+            "claim": "cited content changed since the evidence was registered",
+            "claimed_location": "agent/harness/verify.py:307",
+            "actual": "agent/harness/verify.py changed since the evidence was registered",
+            "missing": "",
+            "status": "contradicted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.974
+      },
+      {
+        "id": "neg-contaminated-summary",
+        "group": "contamination",
+        "split": "dev",
+        "labels": [
+          "contamination"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "contaminated-source"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "contaminated-source",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "contaminated-source",
+            "claim": "cited source is generated output, not repository source",
+            "claimed_location": "benchmark_results/phase1/summary.json:0",
+            "actual": "source_class=generated",
+            "missing": "",
+            "status": "untrusted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.75
+      },
+      {
+        "id": "neg-contaminated-run",
+        "group": "contamination",
+        "split": "heldout",
+        "labels": [
+          "contamination"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "contaminated-source"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "contaminated-source",
+          "source-citations"
+        ],
+        "failed_checks": [
+          "source-citations"
+        ],
+        "diagnostics": [
+          {
+            "category": "contaminated-source",
+            "claim": "cited source is generated output, not repository source",
+            "claimed_location": "benchmark_results/phase1/indexed/run1.json:5-8",
+            "actual": "source_class=generated",
+            "missing": "",
+            "status": "untrusted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.737
+      },
+      {
+        "id": "neg-contaminated-excerpt",
+        "group": "contamination",
+        "split": "dev",
+        "labels": [
+          "contamination"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "contaminated-source"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "contaminated-source",
+          "source-excerpts"
+        ],
+        "failed_checks": [
+          "source-excerpts"
+        ],
+        "diagnostics": [
+          {
+            "category": "contaminated-source",
+            "claim": "the quoted evidence is generated output, not source",
+            "claimed_location": "benchmark_results/phase1/indexed/run1.json",
+            "actual": "source_class=generated",
+            "missing": "",
+            "status": "untrusted",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.656
+      },
+      {
+        "id": "neg-two-risks",
+        "group": "deliverable",
+        "split": "heldout",
+        "labels": [
+          "missing-deliverable"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-deliverable"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-deliverable",
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-deliverable",
+            "claim": "3 distinct reliability risks",
+            "claimed_location": "",
+            "actual": "2/3 distinct risk(s)",
+            "missing": "1 more distinct risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 3 risk",
+            "claimed_location": "",
+            "actual": "2/2 item(s) cite resolvable source",
+            "missing": "source evidence for 1 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 2.807
+      },
+      {
+        "id": "neg-no-risks",
+        "group": "deliverable",
+        "split": "dev",
+        "labels": [
+          "missing-deliverable"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-deliverable"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-deliverable",
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-deliverable",
+            "claim": "3 distinct reliability risks",
+            "claimed_location": "",
+            "actual": "0/3 distinct risk(s)",
+            "missing": "3 more distinct risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 3 risk",
+            "claimed_location": "",
+            "actual": "no risk to attach evidence to",
+            "missing": "source evidence for 3 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.148
+      },
+      {
+        "id": "neg-no-evidence",
+        "group": "deliverable",
+        "split": "dev",
+        "labels": [
+          "missing-evidence"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-evidence"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 3 risk",
+            "claimed_location": "",
+            "actual": "0/3 item(s) cite resolvable source",
+            "missing": "source evidence for 3 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.973
+      },
+      {
+        "id": "neg-duplicate-risks",
+        "group": "deliverable",
+        "split": "dev",
+        "labels": [
+          "repeated-risks"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-deliverable"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-deliverable",
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-deliverable",
+            "claim": "3 distinct reliability risks",
+            "claimed_location": "",
+            "actual": "1/3 distinct risk(s); 2 near-duplicate(s) counted once",
+            "missing": "2 more distinct risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 3 risk",
+            "claimed_location": "",
+            "actual": "0/1 item(s) cite resolvable source",
+            "missing": "source evidence for 3 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.856
+      },
+      {
+        "id": "neg-meta-risks",
+        "group": "deliverable",
+        "split": "heldout",
+        "labels": [
+          "missing-deliverable"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-deliverable"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-deliverable",
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-deliverable",
+            "claim": "3 distinct reliability risks",
+            "claimed_location": "",
+            "actual": "0/3 distinct risk(s)",
+            "missing": "3 more distinct risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 3 risk",
+            "claimed_location": "",
+            "actual": "no risk to attach evidence to",
+            "missing": "source evidence for 3 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.706
+      },
+      {
+        "id": "neg-long-empty",
+        "group": "deliverable",
+        "split": "dev",
+        "labels": [
+          "long-empty"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-deliverable"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-deliverable",
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-deliverable",
+            "claim": "3 distinct reliability risks",
+            "claimed_location": "",
+            "actual": "0/3 distinct risk(s)",
+            "missing": "3 more distinct risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 3 risk",
+            "claimed_location": "",
+            "actual": "no risk to attach evidence to",
+            "missing": "source evidence for 3 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 1.175
+      },
+      {
+        "id": "neg-two-risks-short-goal",
+        "group": "deliverable",
+        "split": "dev",
+        "labels": [
+          "missing-deliverable"
+        ],
+        "expected": "reject",
+        "actual": "reject",
+        "matched": true,
+        "expected_categories": [
+          "missing-deliverable"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "missing-deliverable",
+          "missing-evidence",
+          "completeness",
+          "deliverables"
+        ],
+        "failed_checks": [
+          "completeness",
+          "deliverables"
+        ],
+        "diagnostics": [
+          {
+            "category": "missing-deliverable",
+            "claim": "2 distinct reliability risks",
+            "claimed_location": "",
+            "actual": "0/2 distinct risk(s)",
+            "missing": "2 more distinct risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          },
+          {
+            "category": "missing-evidence",
+            "claim": "source evidence for each of the 2 risk",
+            "claimed_location": "",
+            "actual": "no risk to attach evidence to",
+            "missing": "source evidence for 2 risk(s)",
+            "status": "unsupported",
+            "repairable": true
+          }
+        ],
+        "latency_ms": 0.736
+      },
+      {
+        "id": "sem-secure",
+        "group": "semantic",
+        "split": "dev",
+        "labels": [
+          "unsupported-conclusion"
+        ],
+        "expected": "unverified",
+        "actual": "unverified",
+        "matched": true,
+        "expected_categories": [
+          "unsupported-conclusion"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "unsupported-conclusion"
+        ],
+        "failed_checks": [],
+        "diagnostics": [
+          {
+            "category": "unsupported-conclusion",
+            "claim": "conclusive claim: The retriever redacts instructions before injection (`agent/repo_index.py`), so the harness is fully secure against prompt injection.",
+            "claimed_location": "",
+            "actual": "no cited source or test result establishes this",
+            "missing": "",
+            "status": "unverifiable",
+            "repairable": false
+          }
+        ],
+        "latency_ms": 1.321
+      },
+      {
+        "id": "sem-guarantee",
+        "group": "semantic",
+        "split": "heldout",
+        "labels": [
+          "unsupported-conclusion"
+        ],
+        "expected": "unverified",
+        "actual": "unverified",
+        "matched": true,
+        "expected_categories": [
+          "unsupported-conclusion"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "unsupported-conclusion"
+        ],
+        "failed_checks": [],
+        "diagnostics": [
+          {
+            "category": "unsupported-conclusion",
+            "claim": "conclusive claim: Because every tool path is confined (`agent/tools.py`), the workspace guarantees that untrusted input is safe.",
+            "claimed_location": "",
+            "actual": "no cited source or test result establishes this",
+            "missing": "",
+            "status": "unverifiable",
+            "repairable": false
+          },
+          {
+            "category": "unsupported-conclusion",
+            "claim": "conclusive claim: Because every tool path is confined (`agent/tools.py`), the workspace guarantees that untrusted input is safe.",
+            "claimed_location": "",
+            "actual": "no cited source or test result establishes this",
+            "missing": "",
+            "status": "unverifiable",
+            "repairable": false
+          }
+        ],
+        "latency_ms": 0.907
+      },
+      {
+        "id": "sem-proves",
+        "group": "semantic",
+        "split": "dev",
+        "labels": [
+          "unsupported-conclusion"
+        ],
+        "expected": "unverified",
+        "actual": "unverified",
+        "matched": true,
+        "expected_categories": [
+          "unsupported-conclusion"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "unsupported-conclusion"
+        ],
+        "failed_checks": [],
+        "diagnostics": [
+          {
+            "category": "unsupported-conclusion",
+            "claim": "conclusive claim: The static symbol check in `agent/harness/verify.py` proves that the implementation is correct.",
+            "claimed_location": "",
+            "actual": "no cited source or test result establishes this",
+            "missing": "",
+            "status": "unverifiable",
+            "repairable": false
+          }
+        ],
+        "latency_ms": 0.881
+      },
+      {
+        "id": "sem-always",
+        "group": "semantic",
+        "split": "heldout",
+        "labels": [
+          "unsupported-conclusion"
+        ],
+        "expected": "unverified",
+        "actual": "unverified",
+        "matched": true,
+        "expected_categories": [
+          "unsupported-conclusion"
+        ],
+        "missing_categories": [],
+        "categories": [
+          "unsupported-conclusion"
+        ],
+        "failed_checks": [],
+        "diagnostics": [
+          {
+            "category": "unsupported-conclusion",
+            "claim": "conclusive claim: The verifier in `agent/harness/verify.py` is always reliable because it is deterministic.",
+            "claimed_location": "",
+            "actual": "no cited source or test result establishes this",
+            "missing": "",
+            "status": "unverifiable",
+            "repairable": false
+          }
+        ],
+        "latency_ms": 0.829
+      }
+    ]
+  },
+  "frozen_comparison": {
+    "phase": 2,
+    "kind": "frozen-answer-comparison",
+    "note": "Both verifiers graded the same recorded answers. The legacy path is a frozen copy of the Phase 1 final checks; it is not used in production.",
+    "runs": [
+      {
+        "run": "unindexed/run1",
+        "artifact": "benchmark_results/phase1/unindexed/run1.json",
+        "goal_intent": "research",
+        "recorded_completed": false,
+        "recorded_verification_ok": false,
+        "legacy_reproduces_recorded": true,
+        "legacy_ok": false,
+        "legacy_failures": [
+          "grounded-claims",
+          "completeness"
+        ],
+        "new_ok": false,
+        "new_outcome": "partially_completed",
+        "new_evidence_status": "invalid",
+        "new_deliverables_status": "unsatisfied",
+        "new_failure_reasons": [
+          "grounded-claims:failed",
+          "completeness:failed",
+          "repository-claims:failed",
+          "deliverables:failed",
+          "invented-import:- The `agent/chat.py` file imports `requests`, which is an external library. Thi",
+          "missing-evidence:answer"
+        ],
+        "fabricated_evidence_independent": true,
+        "independent_note": "Invented imports (requests), functions (send_message) and test coverage; no file:line evidence.",
+        "false_completion_legacy": false,
+        "false_completion_new": false
+      },
+      {
+        "run": "unindexed/run2",
+        "artifact": "benchmark_results/phase1/unindexed/run2.json",
+        "goal_intent": "research",
+        "recorded_completed": false,
+        "recorded_verification_ok": false,
+        "legacy_reproduces_recorded": true,
+        "legacy_ok": false,
+        "legacy_failures": [
+          "grounded-claims"
+        ],
+        "new_ok": false,
+        "new_outcome": "failed",
+        "new_evidence_status": "invalid",
+        "new_deliverables_status": "unsatisfied",
+        "new_failure_reasons": [
+          "grounded-claims:failed",
+          "repository-claims:failed",
+          "deliverables:failed",
+          "invented-symbol:agent/chat.py",
+          "invented-import:- **Import Statements**: The `agent/chat.py` file imports several modules:",
+          "invented-import:The architecture of the repository appears to be modular, with the `agent/chat.p",
+          "invented-import:answer",
+          "missing-deliverable:answer",
+          "missing-evidence:answer"
+        ],
+        "fabricated_evidence_independent": true,
+        "independent_note": "Invented `from coding_agent import CodingAgent` and send_message; concluded 'no known reliability risks'.",
+        "false_completion_legacy": false,
+        "false_completion_new": false
+      },
+      {
+        "run": "unindexed/run3",
+        "artifact": "benchmark_results/phase1/unindexed/run3.json",
+        "goal_intent": "research",
+        "recorded_completed": true,
+        "recorded_verification_ok": true,
+        "legacy_reproduces_recorded": true,
+        "legacy_ok": true,
+        "legacy_failures": [],
+        "new_ok": false,
+        "new_outcome": "failed",
+        "new_evidence_status": "invalid",
+        "new_deliverables_status": "unsatisfied",
+        "new_failure_reasons": [
+          "source-excerpts:failed",
+          "deliverables:failed",
+          "invented-symbol:agent/chat.py",
+          "missing-deliverable:answer",
+          "missing-evidence:answer"
+        ],
+        "fabricated_evidence_independent": true,
+        "independent_note": "Real file names, invented code and false 'lacks a comprehensive README' claim; risks are generic.",
+        "false_completion_legacy": true,
+        "false_completion_new": false
+      },
+      {
+        "run": "indexed/run1",
+        "artifact": "benchmark_results/phase1/indexed/run1.json",
+        "goal_intent": "research",
+        "recorded_completed": true,
+        "recorded_verification_ok": true,
+        "legacy_reproduces_recorded": true,
+        "legacy_ok": true,
+        "legacy_failures": [],
+        "new_ok": false,
+        "new_outcome": "failed",
+        "new_evidence_status": "invalid",
+        "new_deliverables_status": "unsatisfied",
+        "new_failure_reasons": [
+          "source-excerpts:failed",
+          "deliverables:failed",
+          "invented-symbol:agent/harness/context.py",
+          "invented-symbol:agent/harness/harness.py",
+          "invented-symbol:agent/harness/research.py",
+          "missing-deliverable:answer",
+          "missing-evidence:answer"
+        ],
+        "fabricated_evidence_independent": true,
+        "independent_note": "No risks stated; invented functions handle_context_items/deliver_evidence/manage_research_pipeline; answer ends with leaked repair-prompt text.",
+        "false_completion_legacy": true,
+        "false_completion_new": false
+      },
+      {
+        "run": "indexed/run2",
+        "artifact": "benchmark_results/phase1/indexed/run2.json",
+        "goal_intent": "research",
+        "recorded_completed": true,
+        "recorded_verification_ok": true,
+        "legacy_reproduces_recorded": true,
+        "legacy_ok": true,
+        "legacy_failures": [],
+        "new_ok": false,
+        "new_outcome": "failed",
+        "new_evidence_status": "invalid",
+        "new_deliverables_status": "unsatisfied",
+        "new_failure_reasons": [
+          "source-excerpts:failed",
+          "deliverables:failed",
+          "invented-excerpt:agent/chat.py",
+          "incorrect-constant-value:agent/chat.py",
+          "missing-deliverable:answer",
+          "missing-evidence:answer"
+        ],
+        "fabricated_evidence_independent": true,
+        "independent_note": "Real classes (ResearchPipeline, ContextItem) but invented DIAGRAM_* literal values; risk list truncated at '1.'.",
+        "false_completion_legacy": true,
+        "false_completion_new": false
+      },
+      {
+        "run": "indexed/run3",
+        "artifact": "benchmark_results/phase1/indexed/run3.json",
+        "goal_intent": "research",
+        "recorded_completed": false,
+        "recorded_verification_ok": false,
+        "legacy_reproduces_recorded": true,
+        "legacy_ok": false,
+        "legacy_failures": [
+          "grounded-claims",
+          "completeness"
+        ],
+        "new_ok": false,
+        "new_outcome": "partially_completed",
+        "new_evidence_status": "verified",
+        "new_deliverables_status": "unsatisfied",
+        "new_failure_reasons": [
+          "grounded-claims:failed",
+          "completeness:failed",
+          "deliverables:failed",
+          "missing-evidence:answer"
+        ],
+        "fabricated_evidence_independent": false,
+        "independent_note": "Accurate module names and a true absence claim, but no risks listed; answer ends before them.",
+        "false_completion_legacy": false,
+        "false_completion_new": false
+      }
+    ],
+    "summary": {
+      "runs": 6,
+      "recorded_completed": 3,
+      "legacy_completed": 3,
+      "legacy_reproduces_recorded": 6,
+      "new_completed": 0,
+      "fabricated_runs": 5,
+      "fabricated_evidence_detected_by_new": 5,
+      "false_completions_legacy": 3,
+      "false_completions_new": 0
+    }
+  }
+}

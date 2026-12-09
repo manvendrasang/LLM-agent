@@ -20,8 +20,11 @@ SEED ?= 42
 # every edit to agent/chat.py (or agent/repo_index.py) move the chunks its own
 # cases are ranked against. A snapshot cannot move under an edit.
 SNAPSHOT ?= state/corpus-head
+# Phase 2: offline verification records, and live runs when a server is up.
+PHASE2_RESULTS ?= benchmark_results/phase2
+PHASE2_GOAL ?= Analyze the architecture of this repository, identify three reliability risks, and provide evidence from the source code.
 
-.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-indexed harness-index harness-index-status harness-unindexed harness-status ui test clean-index
+.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-indexed harness-index harness-index-status harness-unindexed harness-status ui test clean-index verify-suite verify-heldout verify-frozen verify-all phase2-live
 
 help:
 	@echo "make index-measure  rebuild the frozen measurement index from HEAD"
@@ -36,6 +39,8 @@ help:
 	@echo "make harness-indexed GOAL=\"...\"  the same task with repository excerpts"
 	@echo "make harness-index      rebuild the harness index from the working tree"
 	@echo "make harness-status  recent harness runs and their evaluations"
+	@echo "make verify-all     adversarial suite, held-out split, frozen comparison"
+	@echo "make phase2-live    five live runs per configuration (needs llama-server)"
 	@echo "make ui              browser UI on http://127.0.0.1:8765/; starts llama-server too"
 	@echo "make test           unit tests (no network or model)"
 
@@ -98,15 +103,52 @@ harness-indexed:
 # Benchmark artifacts are excluded: they are run output, not product source,
 # and a query about the architecture used to rank a results JSON above the
 # modules it describes.
+# Generated and runtime artifacts are excluded by the source policy now, so
+# this target needs no per-directory exclusion. Use --include-generated to
+# override it for an index that really should contain a report.
 harness-index:
-	$(PYTHON) -m agent.repo_index build --db $(HARNESS_INDEX) --root . \
-		--exclude 'benchmark_results/*'
+	$(PYTHON) -m agent.repo_index build --db $(HARNESS_INDEX) --root .
 
 harness-index-status:
 	$(PYTHON) -c "from agent.repo_index import RepoIndex; \
-		i = RepoIndex('$(HARNESS_INDEX)'); m = i.metadata(); \
+		i = RepoIndex('$(HARNESS_INDEX)'); m = i.metadata(); p = i.policy_record(); \
 		print('commit', m.get('commit', '?')[:8], 'chunks', m.get('chunks'), \
-			'files', m.get('files')); print('stale:', i.stale_reason())"
+			'files', m.get('files')); print('excluded:', p['excluded_count']); \
+		print('stale:', i.stale_reason())"
+
+# Phase 2 verification. The labels live in evals/verification_cases.json and
+# the verifier never reads them; these targets only record the comparison.
+verify-suite:
+	$(PYTHON) -m agent.verification_evals --split all --min-cases 60 \
+		--json $(PHASE2_RESULTS)/adversarial-all.json
+
+verify-heldout:
+	$(PYTHON) -m agent.verification_evals --split heldout \
+		--json $(PHASE2_RESULTS)/adversarial-heldout.json
+
+verify-frozen:
+	$(PYTHON) -m agent.verification_evals --phase1 benchmark_results/phase1 \
+		--json $(PHASE2_RESULTS)/frozen-comparison.json
+
+verify-all: verify-suite verify-heldout verify-frozen
+
+# Five live executions per configuration, same task, same model, same budgets.
+# Needs llama-server on 127.0.0.1:8080; every answer is written as a JSON
+# record so it can be graded by hand afterwards. A non-zero exit from the
+# harness means the task was not verified, which is a result, not a crash.
+phase2-live:
+	@mkdir -p $(PHASE2_RESULTS)/live
+	@for n in 1 2 3 4 5; do \
+		$(PYTHON) -m agent.harness --root . --db state/phase2-u$$n.sqlite3 \
+			--no-tests --json \
+			--trace $(PHASE2_RESULTS)/live/unindexed-$$n.trace.jsonl \
+			"$(PHASE2_GOAL)" > $(PHASE2_RESULTS)/live/unindexed-$$n.json || true; \
+		$(PYTHON) -m agent.harness --root . --db state/phase2-i$$n.sqlite3 \
+			--no-tests --json --repo-index $(HARNESS_INDEX) \
+			--trace $(PHASE2_RESULTS)/live/indexed-$$n.trace.jsonl \
+			"$(PHASE2_GOAL)" > $(PHASE2_RESULTS)/live/indexed-$$n.json || true; \
+	done
+	@echo "wrote $(PHASE2_RESULTS)/live"
 
 harness-status:
 	$(PYTHON) -m agent.harness --db $(HARNESS_DB) --status

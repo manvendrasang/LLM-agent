@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Iterator, Protocol, Sequence
 from urllib.parse import quote
 
+from agent.source_policy import DEFAULT_POLICY, ContaminationPolicy
+
 # Plain .txt is left out on purpose: this repo has 200 KB prose dumps that
 # match everything and drown the ranking.
 TEXT_SUFFIXES = (
@@ -58,6 +60,9 @@ MAX_TERMS = 12
 SYMBOL_BOOST = 1.9
 
 MAX_SYMBOL_LINES = 24
+# How many excluded paths an index records. Enough to show the policy at work,
+# not so many that the build record becomes a file listing.
+MAX_RECORDED_EXCLUSIONS = 200
 
 # A question that names an identifier exactly ("where is summarised_until") is
 # answering itself out of the symbol table; rank those above every bm25 hit.
@@ -399,12 +404,17 @@ class RepoIndex:
         db_path: str | Path,
         root: str | Path = ".",
         exclude: Sequence[str] = (),
+        policy: ContaminationPolicy | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.root = Path(root)
         # fnmatch patterns, e.g. "README.md" or "tests/*": useful to keep docs
         # that describe the eval cases out of a measurement index.
         self.exclude = tuple(exclude)
+        # What may be indexed at all. Generated output is not repository source:
+        # a benchmark result matches every question about the code it records.
+        self.policy = policy if policy is not None else DEFAULT_POLICY
+        self.excluded: list[tuple[str, str, str]] = []
 
     # -- building -------------------------------------------------------
     def _tracked_files(self) -> list[Path]:
@@ -477,13 +487,22 @@ class RepoIndex:
             if self._excluded(path):
                 continue
             try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            try:
                 relative = path.resolve().relative_to(root).as_posix()
             except ValueError:
                 relative = path.as_posix()
+            decision = self.policy.decision(relative)
+            if not decision.included:
+                # Recorded, not silently dropped: a reader can see that the
+                # file exists and why it was not treated as evidence.
+                if len(self.excluded) < MAX_RECORDED_EXCLUSIONS:
+                    self.excluded.append(
+                        (relative, decision.source_class, decision.reason)
+                    )
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
             if collector is not None:
                 collector.append(
                     (relative, hashlib.sha1(text.encode("utf-8")).hexdigest())
@@ -657,6 +676,7 @@ class RepoIndex:
 
     def build(self) -> int:
         """Rebuild the index from scratch; returns the number of chunks."""
+        self.excluded = []
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.db_path)
         try:
@@ -714,6 +734,25 @@ class RepoIndex:
                         "file_digests",
                         json.dumps(dict(sorted(indexed_files)), sort_keys=True),
                     ),
+                    (
+                        "source_policy",
+                        json.dumps(self.policy.as_dict(), sort_keys=True),
+                    ),
+                    (
+                        "excluded_generated",
+                        json.dumps(
+                            [
+                                {
+                                    "path": path,
+                                    "source_class": source_class,
+                                    "reason": reason,
+                                }
+                                for path, source_class, reason in self.excluded
+                            ],
+                            sort_keys=True,
+                        ),
+                    ),
+                    ("excluded_count", str(len(self.excluded))),
                 ],
             )
             connection.commit()
@@ -775,6 +814,29 @@ class RepoIndex:
         """The directory tree this index actually covers, or None if unknown."""
         root = self.metadata().get("root") or ""
         return root or None
+
+    def policy_record(self) -> dict:
+        """The inclusion policy this index was built with, and what it kept out."""
+        meta = self.metadata()
+        try:
+            policy = json.loads(meta.get("source_policy") or "null")
+        except (TypeError, json.JSONDecodeError):
+            policy = None
+        try:
+            excluded = json.loads(meta.get("excluded_generated") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            excluded = []
+        if not isinstance(excluded, list):
+            excluded = []
+        try:
+            count = int(meta.get("excluded_count") or len(excluded))
+        except (TypeError, ValueError):
+            count = len(excluded)
+        return {
+            "policy": policy or self.policy.as_dict(),
+            "excluded": excluded,
+            "excluded_count": count,
+        }
 
     def stale_reason(self) -> str | None:
         """A warning when the index no longer matches the tree it describes.
@@ -1398,6 +1460,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--exclude", action="append", default=[], metavar="GLOB",
         help="skip tracked paths matching GLOB (repeatable)",
     )
+    build.add_argument(
+        "--include-generated", action="store_true",
+        help="also index generated and runtime artifacts (off by default: a "
+        "benchmark result must not be retrieved as repository source)",
+    )
     search = subparsers.add_parser(
         "search", parents=[common], help="print matching chunks"
     )
@@ -1413,8 +1480,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
+    include_generated = bool(getattr(args, "include_generated", False))
+    policy = ContaminationPolicy(
+        exclude_generated=not include_generated,
+        exclude_runtime=not include_generated,
+    )
     index = RepoIndex(
-        args.db, args.root, exclude=getattr(args, "exclude", ())
+        args.db, args.root, exclude=getattr(args, "exclude", ()), policy=policy
     )
 
     if args.command == "build":
@@ -1424,6 +1496,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         print(f"indexed {count} chunks from {index.root} into {index.db_path}")
+        print(
+            f"source policy: {len(index.excluded)} generated/runtime file(s) "
+            "excluded" + (" (--include-generated overrides this)" if include_generated else "")
+        )
         return 0
 
     try:

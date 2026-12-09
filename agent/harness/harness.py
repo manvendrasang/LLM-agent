@@ -37,7 +37,6 @@ from agent.security import Policy
 from agent.tools import Workspace
 from agent.trace import Tracer
 
-from agent.harness.answers import answer_issues, plan_answer
 from agent.harness.codebase import CodebaseMap
 from agent.harness.context import (
     ContextBuilder,
@@ -47,6 +46,7 @@ from agent.harness.context import (
     estimate_tokens,
 )
 from agent.harness.evaluation import Evaluation, assess
+from agent.harness.evidence import EvidenceRegistry
 from agent.harness.knowledge import KnowledgeIndex
 from agent.harness.memory import MemoryStore
 from agent.harness.orchestrator import (
@@ -80,15 +80,11 @@ from agent.repo_index import IndexUnavailableError, index_root_problem, open_ind
 from agent.harness.verify import (
     Check,
     VerificationReport,
-    check_absence_claims,
     check_answer,
     check_citations,
-    check_code_symbols,
-    check_goal_grounding,
-    check_test_claims,
-    run_tests,
+    final_report,
     quality_gate,
-    verify_answer,
+    run_tests,
 )
 
 DEFAULT_MEMORY_DB = "state/harness.sqlite3"
@@ -413,12 +409,35 @@ class Harness:
             codebase=self.codebase,
             index=index,
             tracer=tracer,
+            on_result=self._record_tool_evidence,
         )
         self.router = self._build_router(client)
         self.runner = SpecialistRunner(
             self._chat_for(STAGE_STEP), self.registry, self.config
         )
         self._source_count = 0
+        # One registry per run: evidence ids are stable within the answer that
+        # cites them, and no run can inherit another run's evidence.
+        self.evidence = EvidenceRegistry(
+            workspace.root, revision=self.index_info.get("revision") or ""
+        )
+
+    # -- evidence ------------------------------------------------------
+
+    def _record_tool_evidence(self, name: str, arguments: dict, result) -> None:
+        """Record a tool result as evidence, without recording its body."""
+        self.evidence.register_tool_result(
+            name, arguments, getattr(result, "output", ""), ok=bool(getattr(result, "ok", True))
+        )
+
+    def _record_context_evidence(self, package: ContextPackage) -> None:
+        for item in package.items:
+            try:
+                self.evidence.register_context_item(
+                    item, revision=self.index_info.get("revision") or ""
+                )
+            except Exception:  # noqa: BLE001 - evidence recording is best effort
+                continue
 
     def _emit(self, kind: str, **payload) -> None:
         if self.on_event is not None:
@@ -534,7 +553,8 @@ class Harness:
                 goal, step, research, allowance=allowance, stats=stats
             ),
             plan=plan,
-        )
+                    )
+        self._record_context_evidence(package)
         return package, self._evidence(stats, package, plan.budget.available())
 
     def _evidence(
@@ -633,30 +653,23 @@ when they help."""
 
     def _final_report(
         self, goal: str, intent: str, answer: str, tests_check: Check | None
-    ) -> VerificationReport:
-        checks = list(verify_answer(answer).checks)
-        if tests_check is not None:
-            checks.append(tests_check)
-        checks.append(
-            check_test_claims(
-                answer, None if tests_check is None else tests_check.ok
-            )
+    ) -> tuple[VerificationReport, dict]:
+        """Checks plus completion semantics for one final answer.
+
+        Delegated to ``verify.final_report`` so the offline evaluation runner
+        grades with exactly the decision path the harness uses.
+        """
+        return final_report(
+            answer,
+            goal=goal,
+            codebase=self.codebase,
+            root=self.workspace.root,
+            registry=self.evidence,
+            revision=self.index_info.get("revision") or "",
+            intent=intent,
+            tests_check=tests_check,
+            source_count=self._source_count,
         )
-        checks.append(check_absence_claims(answer, self.codebase, goal))
-        checks.append(check_goal_grounding(answer, self.codebase, goal))
-        checks.append(check_code_symbols(answer, self.codebase))
-        plan = plan_answer(goal, intent=intent)
-        completeness = answer_issues(answer, plan)
-        checks.append(
-            Check(
-                "completeness",
-                not completeness,
-                "; ".join(completeness) if completeness else "answer covers the request",
-            )
-        )
-        if self._source_count and intent == "research":
-            checks.append(check_citations(answer, self._source_count))
-        return VerificationReport(tuple(checks))
 
     def _repair_answer(self, goal: str, answer: str, failure: str) -> str:
         """One rewrite after a failed final check; never a silent pass."""
@@ -915,27 +928,55 @@ arguments or APIs. Keep the verified content and do not add new claims."""
         with metrics.timer("synthesis"):
             answer = self._synthesise(goal, outcomes)
         with metrics.timer("validation"):
-            verification = self._final_report(goal, plan.intent, answer, tests_check)
+            verification, report_summary = self._final_report(
+                goal, plan.intent, answer, tests_check
+            )
         decision = quality_gate(
             verification,
             retries_remaining=1 if self.config.synthesise and answer else 0,
         )
+        # Repair bookkeeping: eligible, invoked, accepted, and why not. The loop
+        # stays at one attempt, so a failed rewrite cannot spin.
+        repair: dict = {
+            "eligible": (not verification.ok) and verification.repairable,
+            "attempted": False,
+            "invoked": False,
+            "accepted": False,
+            "blocked_reason": "",
+        }
+        if verification.ok:
+            repair["blocked_reason"] = "nothing failed"
+        elif not verification.repairable:
+            repair["blocked_reason"] = "failure is not repairable by a rewrite"
+        elif not (self.config.synthesise and answer):
+            repair["blocked_reason"] = "no repair budget"
         if decision.retry:
+            repair["attempted"] = True
+            repair["invoked"] = True
             repaired = self._repair_answer(
                 goal, answer, verification.summary()
             )
             if repaired and repaired != answer:
-                candidate = self._final_report(
+                candidate, candidate_summary = self._final_report(
                     goal, plan.intent, repaired, tests_check
                 )
                 if len(candidate.failures) < len(verification.failures):
                     answer, verification = repaired, candidate
+                    report_summary = candidate_summary
+                    repair["accepted"] = True
                     if self.tracer is not None:
                         self.tracer.event(
                             "answer_repaired", run_id=run_id, ok=verification.ok
                         )
+                else:
+                    repair["blocked_reason"] = "repair did not improve the checks"
+            elif repaired == answer:
+                repair["blocked_reason"] = "repair returned the same answer"
+            else:
+                repair["blocked_reason"] = "repair returned no answer"
         if not verification.ok:
             errors.extend(f"final: {check.detail}" for check in verification.failures)
+            errors.extend(f"final: {code}" for code in report_summary["failure_reasons"])
 
         plan_followed = replans == 0 and all(
             step.status == "done" for step in queue
@@ -943,6 +984,9 @@ arguments or APIs. Keep the verified content and do not add new claims."""
         # An earlier failed attempt is fine when a corrective step recovered
         # it; only an unrecovered failure blocks completion.
         completed = bool(answer.strip()) and verification.ok and not blocked
+        outcome = report_summary["outcome"]
+        if blocked and outcome in ("verified", "unverified"):
+            outcome = "failed"
         citations_verified = None
         if self._source_count and plan.intent == "research":
             citations_verified = verification.ok
@@ -955,9 +999,18 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             tests_passed=None if tests_check is None else tests_check.ok,
             citations_verified=citations_verified,
             errors=errors,
+            execution_completed=bool(answer.strip()) and not blocked,
+            evidence_status=report_summary["evidence_status"],
+            deliverables_status=report_summary["deliverables_status"],
+            failure_reasons=tuple(report_summary["failure_reasons"]),
+            requirements=tuple(report_summary["requirements"]),
+            diagnostics=tuple(report_summary["diagnostics"]),
+            repair=repair,
+            outcome=outcome,
         )
 
         evidence = _evidence_totals(evidence_rows, self.index_info)
+        evidence["registry"] = self.evidence.summary()
         metrics.set("evidence_injected_tokens", evidence["injected_tokens"])
         metrics.set("evidence_dropped_tokens", evidence["dropped_tokens"])
         metrics.set("retrieval_candidates", evidence["candidates"])

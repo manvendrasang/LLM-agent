@@ -60,6 +60,7 @@ class ToolRegistry:
         index=None,
         tracer: Tracer | None = None,
         output_chars: int = DEFAULT_OUTPUT_CHARS,
+        on_result: Callable[[str, dict, ToolResult], None] | None = None,
     ) -> None:
         if output_chars < 1:
             raise ValueError("output_chars must be positive")
@@ -68,6 +69,9 @@ class ToolRegistry:
         self.index = index
         self.tracer = tracer
         self.output_chars = output_chars
+        # A hook for the run's evidence registry: a tool result is evidence the
+        # answer may later cite, so it is recorded where it is produced.
+        self.on_result = on_result
         self.calls = 0
         self.failures = 0
         self._tools: dict[str, ToolDefinition] = {}
@@ -267,6 +271,11 @@ class ToolRegistry:
         )
         if not result.ok:
             self.failures += 1
+        if self.on_result is not None:
+            try:
+                self.on_result(name, arguments, result)
+            except Exception:  # noqa: BLE001 - evidence recording must not fail a call
+                pass
         if self.tracer is not None:
             self.tracer.event(
                 "tool",

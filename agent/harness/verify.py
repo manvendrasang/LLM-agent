@@ -10,9 +10,12 @@ step, not a reason to restate the same answer.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Sequence
 
 from agent.tools import Workspace
 
@@ -30,6 +33,8 @@ class Check:
     name: str
     ok: bool
     detail: str = ""
+    # What kind of defect this is, for a machine-readable failure record.
+    category: str = ""
 
 
 @dataclass(frozen=True)
@@ -37,11 +42,23 @@ class ValidationDecision:
     accepted: bool
     retry: bool
     reasons: tuple[str, ...] = ()
+    repairable: bool = True
+
+
+# Checks that say something about evidence, as opposed to form.
+EVIDENCE_CHECKS = (
+    "source-citations",
+    "source-excerpts",
+    "repository-claims",
+    "conclusive-claims",
+)
 
 
 @dataclass(frozen=True)
 class VerificationReport:
     checks: tuple[Check, ...]
+    # Precise, machine-readable reasons attached to claim-level checks.
+    diagnostics: tuple[object, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -50,6 +67,66 @@ class VerificationReport:
     @property
     def failures(self) -> tuple[Check, ...]:
         return tuple(check for check in self.checks if not check.ok)
+
+    @property
+    def unverifiable(self) -> tuple[object, ...]:
+        """Diagnostics that report a claim as unverifiable, not as wrong."""
+        return tuple(
+            item
+            for item in self.diagnostics
+            if getattr(item, "status", "") == "unverifiable"
+        )
+
+    def evaluated(self, name: str) -> bool:
+        """Whether one check actually inspected a claim.
+
+        A check that says "no repository citation" inspected nothing; only a
+        check that resolved, matched or verified something counts as coverage.
+        """
+        for check in self.checks:
+            if check.name != name:
+                continue
+            detail = check.detail
+            if name == "source-citations":
+                return bool(re.search(r"\d+ citation\(s\) resolve", detail))
+            if name == "source-excerpts":
+                return "excerpt(s) match the source" in detail
+            if name == "repository-claims":
+                return "symbol claim(s) verified" in detail
+            if name == "conclusive-claims":
+                return bool(self.unverifiable)
+        return False
+
+    @property
+    def evidence_status(self) -> str:
+        """invalid | verified | unverifiable | not-applicable."""
+        if any(not check.ok for check in self.checks if check.name in EVIDENCE_CHECKS):
+            return "invalid"
+        if self.unverifiable:
+            return "unverifiable"
+        if any(self.evaluated(name) for name in EVIDENCE_CHECKS):
+            return "verified"
+        return "not-applicable"
+
+    @property
+    def repairable(self) -> bool:
+        if self.ok:
+            return False
+        for check in self.failures:
+            if check.name in EVIDENCE_CHECKS:
+                continue
+            return True
+        return any(getattr(item, "repairable", True) for item in self.diagnostics)
+
+    def failure_codes(self) -> tuple[str, ...]:
+        """Stable codes such as ``missing-deliverable:count:risk``."""
+        codes = [f"{check.name}:failed" for check in self.failures]
+        codes.extend(
+            f"{getattr(item, 'category', 'claim')}:"
+            f"{getattr(item, 'claimed_location', '') or 'answer'}"
+            for item in self.diagnostics
+        )
+        return tuple(dict.fromkeys(codes))
 
     def summary(self) -> str:
         if self.ok:
@@ -106,10 +183,26 @@ _TEST_CLAIM = re.compile(
 _IDENT = re.compile(r"\b(?:[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*_[a-z0-9_]+)\b")
 
 
+def _identifier_token(token: str) -> bool:
+    """Whether a word from the goal is an identifier and not English prose.
+
+    A sentence-initial capital ("Check this answer") is not a symbol name, and
+    treating it as one made a goal mention a real ``Check`` dataclass that the
+    answer had no reason to name.
+    """
+    if "_" in token or "." in token:
+        return True
+    if token.isupper() and len(token) >= 3:
+        return True
+    return any(character.isupper() for character in token[1:])
+
+
 def check_goal_grounding(answer: str, codebase, goal: str) -> Check:
     """If the goal names a symbol, the answer must mention it or its file."""
     symbols = []
     for token in dict.fromkeys(_IDENT.findall(goal)):
+        if not _identifier_token(token):
+            continue
         exact = [
             symbol
             for symbol in codebase.find(token)
@@ -179,6 +272,36 @@ def check_test_claims(answer: str, tests_passed: bool | None) -> Check:
         False,
         f"answer claims test results, but no test run verified them: {match.group(0)!r}",
     )
+
+
+def check_protocol_leak(answer: str) -> Check:
+    """A final answer that is still the step protocol is not a deliverable.
+
+    Phase 1's B1 run shipped ``{\"final\": ...}`` to the user. The protocol
+    object is machine input for the next step, never the answer.
+    """
+    text = answer.strip() if isinstance(answer, str) else ""
+    if not text.startswith("{"):
+        return Check("protocol-leak", True, "no protocol object")
+    try:
+        parsed = json.loads(text)
+    except (ValueError, json.JSONDecodeError):
+        if re.match(r'^\{\s*"(?:final|tool|arguments)"', text):
+            return Check(
+                "protocol-leak",
+                False,
+                "the answer is an unparsed step-protocol object",
+                "protocol-leak",
+            )
+        return Check("protocol-leak", True, "not a protocol object")
+    if isinstance(parsed, dict) and ({"final", "tool"} & set(parsed)):
+        return Check(
+            "protocol-leak",
+            False,
+            "the answer is a step-protocol object, not the deliverable",
+            "protocol-leak",
+        )
+    return Check("protocol-leak", True, "ordinary JSON answer")
 
 
 def check_citations(answer: str, source_count: int) -> Check:
@@ -260,15 +383,26 @@ def _returned_class(signature) -> str:
     return text.rsplit(".", 1)[-1]
 
 
-def _resolve_call(codebase, call: "ast.Call") -> list[tuple[object, bool]]:
-    """Project definitions a call could refer to, with bound/unbound state."""
+def _resolve_call(
+    codebase, call: "ast.Call", *, external: frozenset[str] = frozenset()
+) -> list[tuple[object, bool]]:
+    """Project definitions a call could refer to, with bound/unbound state.
+
+    ``external`` holds names imported from something the project does not
+    contain. ``requests.get(...)`` must not be matched to the project's own
+    ``TaskManager.get`` just because the method names agree.
+    """
     function = call.func
     if isinstance(function, ast.Name):
         name = function.id
         receiver = None
+        if name in external:
+            return []
     elif isinstance(function, ast.Attribute):
         name = function.attr
         receiver = function.value
+        if isinstance(receiver, ast.Name) and receiver.id in external:
+            return []
     else:
         return []
     candidates = [
@@ -313,6 +447,23 @@ def check_code_symbols(answer: str, codebase) -> Check:
             for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         }
+        external: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if alias.name not in codebase.module_paths and top not in codebase.module_paths:
+                        external.add(alias.asname or top)
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if node.level or (
+                    module not in codebase.module_paths
+                    and module.split(".")[0] not in codebase.module_paths
+                ):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            external.add(alias.asname or alias.name)
+        external_names = frozenset(external)
         returned: dict[str, str] = {}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign) or len(node.targets) != 1:
@@ -320,7 +471,7 @@ def check_code_symbols(answer: str, codebase) -> Check:
             target = node.targets[0]
             if not isinstance(target, ast.Name) or not isinstance(node.value, ast.Call):
                 continue
-            for symbol, _ in _resolve_call(codebase, node.value):
+            for symbol, _ in _resolve_call(codebase, node.value, external=external_names):
                 class_name = _returned_class(symbol.signature)
                 if class_name:
                     returned[target.id] = class_name
@@ -354,7 +505,7 @@ def check_code_symbols(answer: str, codebase) -> Check:
                 continue
             if isinstance(node.func, ast.Name) and node.func.id in defined:
                 continue
-            candidates = _resolve_call(codebase, node)
+            candidates = _resolve_call(codebase, node, external=external_names)
             if not candidates:
                 continue
             checked += 1
@@ -401,16 +552,136 @@ def quality_gate(
 ) -> ValidationDecision:
     """Decide whether to accept, repair once, or report failure.
 
-    Retrying is only useful while the answer exists and a repair pass is
-    budgeted. A second failure is final; the caller must not loop.
+    Retrying is only useful while the answer exists, a repair pass is
+    budgeted, and the failure is one a rewrite can fix. A second failure is
+    final; the caller must not loop.
     """
     if report.ok:
-        return ValidationDecision(True, False, ())
+        return ValidationDecision(True, False, (), False)
     reasons = tuple(
         f"{check.name}: {check.detail}" for check in report.failures
     )
-    return ValidationDecision(False, retries_remaining > 0, reasons)
+    repairable = report.repairable
+    return ValidationDecision(
+        False, retries_remaining > 0 and repairable, reasons, repairable
+    )
 
 
 def verify_answer(answer: str) -> VerificationReport:
     return VerificationReport(tuple(check_answer(answer)))
+
+
+def final_report(
+    answer: str,
+    *,
+    goal: str,
+    codebase=None,
+    root: str | Path | None = None,
+    registry=None,
+    revision: str = "",
+    intent: str | None = None,
+    tests_check: Check | None = None,
+    source_count: int = 0,
+    requirements: Sequence[object] | None = None,
+) -> tuple[VerificationReport, dict]:
+    """The whole decision path for one final answer.
+
+    One function for both the harness and the evaluation runner, so the offline
+    comparison measures the verifier that actually runs and not a copy of it.
+    The returned dict carries the completion semantics: execution is not
+    correctness, and a failed evidence or deliverable check can never be
+    reported as a verified task.
+    """
+    from agent.harness.answers import answer_issues, plan_answer
+    from agent.harness.claims import evidence_checks
+    from agent.harness.requirements import (
+        deliverable_check,
+        derive_requirements,
+        evaluate_requirements,
+    )
+
+    text = answer.strip() if isinstance(answer, str) else ""
+    checks = list(verify_answer(text).checks)
+    if tests_check is not None:
+        checks.append(tests_check)
+    checks.append(
+        check_test_claims(text, None if tests_check is None else tests_check.ok)
+    )
+    checks.append(check_absence_claims(text, codebase, goal))
+    checks.append(check_goal_grounding(text, codebase, goal))
+    checks.append(check_code_symbols(text, codebase))
+
+    checks.append(check_protocol_leak(text))
+    plan = plan_answer(goal, intent=intent)
+    completeness = answer_issues(text, plan)
+    checks.append(
+        Check(
+            "completeness",
+            not completeness,
+            "; ".join(completeness) if completeness else "answer covers the request",
+        )
+    )
+    if source_count and intent == "research":
+        checks.append(check_citations(text, source_count))
+
+    claims_checks, diagnostics = evidence_checks(
+        text,
+        root=root,
+        codebase=codebase,
+        registry=registry,
+        revision=revision,
+        intent=intent or plan.kind,
+    )
+    checks.extend(claims_checks)
+
+    wanted = tuple(requirements) if requirements is not None else derive_requirements(
+        goal, intent=intent
+    )
+    results = (
+        evaluate_requirements(text, wanted, root=root, codebase=codebase)
+        if wanted
+        else ()
+    )
+    if wanted:
+        deliverable, deliverable_diagnostics = deliverable_check(results)
+        checks.append(deliverable)
+        diagnostics.extend(deliverable_diagnostics)
+
+    report = VerificationReport(tuple(checks), tuple(diagnostics))
+    unmet = tuple(result for result in results if result.status == "unsatisfied")
+    unknown = tuple(result for result in results if result.status == "unknown")
+    if not results:
+        deliverables_status = "not-requested"
+    elif unmet:
+        deliverables_status = "unsatisfied"
+    elif unknown:
+        deliverables_status = "unknown"
+    else:
+        deliverables_status = "satisfied"
+
+    if not text:
+        outcome = "failed"
+    elif not report.ok:
+        partially = any(result.status == "satisfied" for result in results)
+        outcome = "partially_completed" if partially else "failed"
+    elif report.evidence_status in ("unverifiable",):
+        outcome = "unverified"
+    elif deliverables_status == "unknown":
+        outcome = "unverified"
+    else:
+        outcome = "verified"
+
+    summary = {
+        "outcome": outcome,
+        "verification_completed": True,
+        "evidence_status": report.evidence_status,
+        "deliverables_status": deliverables_status,
+        "repairable": report.repairable,
+        "requirements": [result.as_dict() for result in results],
+        "diagnostics": [
+            item.as_dict() if hasattr(item, "as_dict") else item
+            for item in report.diagnostics
+        ],
+        "failure_reasons": list(report.failure_codes()),
+    }
+    return report, summary
