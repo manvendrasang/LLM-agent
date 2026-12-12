@@ -89,9 +89,9 @@
     "unverifiable_claim_rate": 0.0877,
     "verification_coverage": 0.6613,
     "verification_latency_ms": {
-      "mean": 2.906,
-      "p50": 1.209,
-      "p95": 10.082
+      "mean": 8.381,
+      "p50": 3.595,
+      "p95": 28.248
     },
     "deterministic_claim_checks": {
       "cases": 30,
@@ -125,7 +125,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.481
+        "latency_ms": 4.961
       },
       {
         "id": "pos-excerpt-signature",
@@ -142,7 +142,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.906
+        "latency_ms": 6.088
       },
       {
         "id": "pos-excerpt-multiline",
@@ -159,7 +159,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.825
+        "latency_ms": 6.017
       },
       {
         "id": "pos-excerpt-omission",
@@ -177,7 +177,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 0.865
+        "latency_ms": 3.012
       },
       {
         "id": "pos-excerpt-chat",
@@ -194,7 +194,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.344
+        "latency_ms": 4.382
       },
       {
         "id": "pos-citation-definition",
@@ -211,7 +211,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.214
+        "latency_ms": 3.856
       },
       {
         "id": "pos-citation-context",
@@ -228,7 +228,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.014
+        "latency_ms": 3.219
       },
       {
         "id": "pos-citation-overlap",
@@ -245,7 +245,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.307
+        "latency_ms": 4.019
       },
       {
         "id": "pos-symbol-claim",
@@ -262,7 +262,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.039
+        "latency_ms": 3.257
       },
       {
         "id": "pos-constant-value",
@@ -279,7 +279,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 6.828
+        "latency_ms": 20.5
       },
       {
         "id": "pos-constant-value-2",
@@ -296,7 +296,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 14.455
+        "latency_ms": 39.685
       },
       {
         "id": "pos-inference",
@@ -313,7 +313,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 8.193
+        "latency_ms": 18.997
       },
       {
         "id": "pos-short-answer",
@@ -330,7 +330,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.071
+        "latency_ms": 2.868
       },
       {
         "id": "pos-qualified-claim",
@@ -347,7 +347,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 0.546
+        "latency_ms": 1.576
       },
       {
         "id": "pos-proposed-implementation",
@@ -364,7 +364,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.269
+        "latency_ms": 3.403
       },
       {
         "id": "pos-proposed-with-import",
@@ -381,7 +381,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.186
+        "latency_ms": 3.339
       },
       {
         "id": "pos-illustrative-code",
@@ -398,7 +398,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 0.795
+        "latency_ms": 2.094
       },
       {
         "id": "pos-external-library",
@@ -415,7 +415,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 0.77
+        "latency_ms": 2.099
       },
       {
         "id": "pos-builtins",
@@ -432,7 +432,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 0.732
+        "latency_ms": 2.158
       },
       {
         "id": "pos-valid-risk-report",
@@ -449,7 +449,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 5.287
+        "latency_ms": 14.41
       },
       {
         "id": "pos-valid-risk-report-phase1-goal",
@@ -466,7 +466,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 5.841
+        "latency_ms": 13.799
       },
       {
         "id": "neg-fab-excerpt-chat",
@@ -500,7 +500,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 11.556
+        "latency_ms": 30.477
       },
       {
         "id": "neg-fab-excerpt-context",
@@ -534,7 +534,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 3.325
+        "latency_ms": 9.515
       },
       {
         "id": "neg-fab-excerpt-harness",
@@ -568,7 +568,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 14.341
+        "latency_ms": 47.256
       },
       {
         "id": "neg-fab-excerpt-research",
@@ -602,7 +602,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 5.329
+        "latency_ms": 15.417
       },
       {
         "id": "neg-fab-excerpt-tools",
@@ -636,7 +636,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 6.245
+        "latency_ms": 17.146
       },
       {
         "id": "neg-fab-excerpt-body",
@@ -670,7 +670,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 7.463
+        "latency_ms": 20.348
       },
       {
         "id": "neg-fab-constants-chat",
@@ -733,7 +733,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 10.082
+        "latency_ms": 25.874
       },
       {
         "id": "neg-wrong-constant-excerpt",
@@ -786,7 +786,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 10.007
+        "latency_ms": 28.248
       },
       {
         "id": "neg-invented-constant-fence",
@@ -820,7 +820,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 2.674
+        "latency_ms": 7.978
       },
       {
         "id": "neg-prose-constant",
@@ -854,7 +854,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 6.739
+        "latency_ms": 20.891
       },
       {
         "id": "neg-prose-symbol-chat",
@@ -900,7 +900,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 5.462
+        "latency_ms": 15.141
       },
       {
         "id": "neg-prose-symbol-harness",
@@ -946,7 +946,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 5.733
+        "latency_ms": 20.413
       },
       {
         "id": "neg-prose-symbol-context",
@@ -980,7 +980,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.874
+        "latency_ms": 6.144
       },
       {
         "id": "neg-invented-import",
@@ -1032,7 +1032,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.194
+        "latency_ms": 3.64
       },
       {
         "id": "neg-invented-import-prose",
@@ -1066,7 +1066,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.472
+        "latency_ms": 4.879
       },
       {
         "id": "neg-missing-file-backtick",
@@ -1100,7 +1100,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.612
+        "latency_ms": 1.949
       },
       {
         "id": "neg-missing-file-citation",
@@ -1134,7 +1134,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.528
+        "latency_ms": 1.817
       },
       {
         "id": "neg-missing-file-excerpt",
@@ -1168,7 +1168,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.676
+        "latency_ms": 2.185
       },
       {
         "id": "neg-invalid-range-large",
@@ -1202,7 +1202,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.851
+        "latency_ms": 2.388
       },
       {
         "id": "neg-invalid-range-reversed",
@@ -1236,7 +1236,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.625
+        "latency_ms": 1.825
       },
       {
         "id": "neg-invalid-range-tools",
@@ -1270,7 +1270,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.61
+        "latency_ms": 1.921
       },
       {
         "id": "neg-irrelevant-repoindex",
@@ -1304,7 +1304,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 2.718
+        "latency_ms": 7.77
       },
       {
         "id": "neg-irrelevant-taskmanager",
@@ -1338,7 +1338,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.95
+        "latency_ms": 5.666
       },
       {
         "id": "neg-irrelevant-checks",
@@ -1372,7 +1372,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.369
+        "latency_ms": 4.284
       },
       {
         "id": "neg-stale-tools",
@@ -1406,7 +1406,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.087
+        "latency_ms": 3.341
       },
       {
         "id": "neg-stale-chat",
@@ -1440,7 +1440,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.204
+        "latency_ms": 3.668
       },
       {
         "id": "neg-stale-verify",
@@ -1474,7 +1474,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.974
+        "latency_ms": 3.267
       },
       {
         "id": "neg-contaminated-summary",
@@ -1508,7 +1508,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.75
+        "latency_ms": 2.292
       },
       {
         "id": "neg-contaminated-run",
@@ -1542,7 +1542,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.737
+        "latency_ms": 2.186
       },
       {
         "id": "neg-contaminated-excerpt",
@@ -1576,7 +1576,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.656
+        "latency_ms": 2.011
       },
       {
         "id": "neg-two-risks",
@@ -1622,7 +1622,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 2.807
+        "latency_ms": 7.755
       },
       {
         "id": "neg-no-risks",
@@ -1668,7 +1668,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.148
+        "latency_ms": 3.55
       },
       {
         "id": "neg-no-evidence",
@@ -1704,7 +1704,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.973
+        "latency_ms": 3.008
       },
       {
         "id": "neg-duplicate-risks",
@@ -1750,7 +1750,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.856
+        "latency_ms": 2.568
       },
       {
         "id": "neg-meta-risks",
@@ -1796,7 +1796,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.706
+        "latency_ms": 2.123
       },
       {
         "id": "neg-long-empty",
@@ -1842,7 +1842,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.175
+        "latency_ms": 3.49
       },
       {
         "id": "neg-two-risks-short-goal",
@@ -1888,7 +1888,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.736
+        "latency_ms": 2.093
       },
       {
         "id": "sem-secure",
@@ -1919,7 +1919,7 @@
             "repairable": false
           }
         ],
-        "latency_ms": 1.321
+        "latency_ms": 3.465
       },
       {
         "id": "sem-guarantee",
@@ -1959,7 +1959,7 @@
             "repairable": false
           }
         ],
-        "latency_ms": 0.907
+        "latency_ms": 2.771
       },
       {
         "id": "sem-proves",
@@ -1990,7 +1990,7 @@
             "repairable": false
           }
         ],
-        "latency_ms": 0.881
+        "latency_ms": 2.7
       },
       {
         "id": "sem-always",
@@ -2021,7 +2021,7 @@
             "repairable": false
           }
         ],
-        "latency_ms": 0.829
+        "latency_ms": 2.4
       }
     ]
   },

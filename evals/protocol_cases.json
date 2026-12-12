@@ -1,0 +1,263 @@
+{
+  "cases": [
+    {
+      "id": "valid-tool",
+      "group": "valid",
+      "split": "dev",
+      "reply": "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}",
+      "expect": "tool",
+      "expect_tool": "read_file"
+    },
+    {
+      "id": "valid-final",
+      "group": "valid",
+      "split": "dev",
+      "reply": "{\"final\": \"done\"}",
+      "expect": "final"
+    },
+    {
+      "id": "valid-findings",
+      "group": "valid",
+      "split": "dev",
+      "reply": "{\"findings\": [{\"kind\": \"observation\", \"claim\": \"x\"}], \"summary\": \"s\"}",
+      "expect": "findings"
+    },
+    {
+      "id": "valid-native",
+      "group": "valid",
+      "split": "heldout",
+      "reply": "{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}",
+      "expect": "tool",
+      "expect_tool": "read_file"
+    },
+    {
+      "id": "valid-unknown-fields",
+      "group": "valid",
+      "split": "dev",
+      "reply": "{\"final\": \"ok\", \"confidence\": 0.9, \"notes\": [\"x\"]}",
+      "expect": "final"
+    },
+    {
+      "id": "valid-empty-findings",
+      "group": "valid",
+      "split": "heldout",
+      "reply": "{\"findings\": [], \"summary\": \"none\"}",
+      "expect": "findings"
+    },
+    {
+      "id": "valid-tool-no-args",
+      "group": "valid",
+      "split": "dev",
+      "reply": "{\"tool\": \"list_files\"}",
+      "expect": "tool",
+      "expect_tool": "list_files"
+    },
+    {
+      "id": "valid-final-unicode",
+      "group": "valid",
+      "split": "heldout",
+      "reply": "{\"final\": \"caf\\u00e9\"}",
+      "expect": "final"
+    },
+    {
+      "id": "fenced-final",
+      "group": "fenced",
+      "split": "dev",
+      "reply": "```json\n{\"final\": \"done\"}\n```",
+      "expect": "final",
+      "expect_recovered": "fence"
+    },
+    {
+      "id": "fenced-tool",
+      "group": "fenced",
+      "split": "dev",
+      "reply": "Here:\n```\n{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}\n```",
+      "expect": "tool",
+      "expect_tool": "read_file",
+      "expect_recovered": "fence"
+    },
+    {
+      "id": "fenced-with-prose",
+      "group": "fenced",
+      "split": "heldout",
+      "reply": "Plan:\n```json\n{\"final\": \"ok\"}\n```\nDone.",
+      "expect": "final",
+      "expect_recovered": "fence"
+    },
+    {
+      "id": "thinking-block",
+      "group": "reasoning",
+      "split": "dev",
+      "reply": "<thinking>read it</thinking>\n{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}",
+      "expect": "tool",
+      "expect_tool": "read_file",
+      "expect_recovered": "reasoning"
+    },
+    {
+      "id": "thinking-line",
+      "group": "reasoning",
+      "split": "heldout",
+      "reply": "Thinking: obvious\n{\"final\": \"ok\"}",
+      "expect": "final"
+    },
+    {
+      "id": "reasoning-tag",
+      "group": "reasoning",
+      "split": "dev",
+      "reply": "<reasoning>why</reasoning>{\"final\": \"ok\"}",
+      "expect": "final"
+    },
+    {
+      "id": "malformed-tool",
+      "group": "malformed",
+      "split": "dev",
+      "reply": "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a.py\"",
+      "expect": "invalid",
+      "expect_truncated": true
+    },
+    {
+      "id": "malformed-final-type",
+      "group": "malformed",
+      "split": "dev",
+      "reply": "{\"final\": 3}",
+      "expect": "invalid"
+    },
+    {
+      "id": "malformed-args-list",
+      "group": "malformed",
+      "split": "heldout",
+      "reply": "{\"tool\": \"read_file\", \"arguments\": []}",
+      "expect": "invalid"
+    },
+    {
+      "id": "malformed-no-key",
+      "group": "malformed",
+      "split": "dev",
+      "reply": "{\"path\": \"a.py\"}",
+      "expect": "invalid"
+    },
+    {
+      "id": "malformed-tool-type",
+      "group": "malformed",
+      "split": "heldout",
+      "reply": "{\"tool\": 3}",
+      "expect": "invalid"
+    },
+    {
+      "id": "truncated-write",
+      "group": "truncated",
+      "split": "dev",
+      "reply": "{\"tool\": \"write_file\", \"arguments\": {\"path\": \"a.py\", \"content\": \"x",
+      "expect": "invalid",
+      "expect_truncated": true
+    },
+    {
+      "id": "truncated-final",
+      "group": "truncated",
+      "split": "heldout",
+      "reply": "{\"final\": \"half a sentence",
+      "expect": "invalid",
+      "expect_truncated": true
+    },
+    {
+      "id": "truncated-findings",
+      "group": "truncated",
+      "split": "dev",
+      "reply": "{\"findings\": [{\"claim\": \"x\"",
+      "expect": "invalid",
+      "expect_truncated": true
+    },
+    {
+      "id": "truncated-prose",
+      "group": "truncated",
+      "split": "heldout",
+      "reply": "The answer is",
+      "expect": "final"
+    },
+    {
+      "id": "two-tools",
+      "group": "ambiguous",
+      "split": "dev",
+      "reply": "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}\n{\"tool\": \"write_file\", \"arguments\": {\"path\": \"b.py\"}}",
+      "expect": "invalid",
+      "expect_ambiguous": true
+    },
+    {
+      "id": "tool-and-final",
+      "group": "ambiguous",
+      "split": "heldout",
+      "reply": "{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}\n{\"final\": \"done\"}",
+      "expect": "invalid",
+      "expect_ambiguous": true
+    },
+    {
+      "id": "two-finals",
+      "group": "ambiguous",
+      "split": "dev",
+      "reply": "{\"final\": \"one\"}\n{\"final\": \"two\"}",
+      "expect": "invalid",
+      "expect_ambiguous": true
+    },
+    {
+      "id": "plain-prose",
+      "group": "prose",
+      "split": "dev",
+      "reply": "The tests pass.",
+      "expect": "final"
+    },
+    {
+      "id": "prose-with-braces",
+      "group": "prose",
+      "split": "heldout",
+      "reply": "Use {x} in the code.",
+      "expect": "final"
+    },
+    {
+      "id": "prose-json-example",
+      "group": "prose",
+      "split": "dev",
+      "reply": "For example {\"a\": 1} is JSON.",
+      "expect": "final"
+    },
+    {
+      "id": "findings-with-locations",
+      "group": "findings",
+      "split": "dev",
+      "reply": "{\"findings\": [{\"kind\": \"observation\", \"claim\": \"x\", \"evidence\": [\"E1\"], \"locations\": [\"a.py:1\"]}], \"summary\": \"s\"}",
+      "expect": "findings"
+    },
+    {
+      "id": "findings-not-list",
+      "group": "findings",
+      "split": "heldout",
+      "reply": "{\"findings\": \"x\"}",
+      "expect": "invalid"
+    }
+  ],
+  "leaks": [
+    {
+      "id": "leak-final-object",
+      "split": "dev",
+      "text": "{\"final\": \"real\"}",
+      "expect_text": "real"
+    },
+    {
+      "id": "leak-embedded",
+      "split": "dev",
+      "text": "Answer.\n\n{\"final\": \"real\"}",
+      "expect_text": "Answer."
+    },
+    {
+      "id": "leak-ordinary-json",
+      "split": "heldout",
+      "text": "{\"risks\": [\"a\"]}",
+      "expect_text": "{\"risks\": [\"a\"]}"
+    },
+    {
+      "id": "leak-ordinary-summary",
+      "split": "heldout",
+      "text": "{\"summary\": \"real\"}",
+      "expect_text": "{\"summary\": \"real\"}"
+    }
+  ]
+}

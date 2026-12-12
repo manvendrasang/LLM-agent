@@ -1,0 +1,213 @@
+{
+  "phase": 3,
+  "status": "implemented, offline-verified; live baseline unavailable",
+  "regression": {
+    "tests": 569,
+    "result": "OK",
+    "pre_existing": 539,
+    "new": 30
+  },
+  "protocol_adversarial": {
+    "cases": 31,
+    "mismatches": 0,
+    "protocol_accuracy": 1.0,
+    "unsafe_execution": 0,
+    "truncation_detected": 4,
+    "ambiguity_detected": 3,
+    "recoveries": 27,
+    "leak_cases": 4,
+    "leak_mismatches": 0,
+    "by_group": {
+      "ambiguous": {
+        "cases": 3,
+        "mismatches": 0
+      },
+      "fenced": {
+        "cases": 3,
+        "mismatches": 0
+      },
+      "findings": {
+        "cases": 2,
+        "mismatches": 0
+      },
+      "malformed": {
+        "cases": 5,
+        "mismatches": 0
+      },
+      "prose": {
+        "cases": 3,
+        "mismatches": 0
+      },
+      "reasoning": {
+        "cases": 3,
+        "mismatches": 0
+      },
+      "truncated": {
+        "cases": 4,
+        "mismatches": 0
+      },
+      "valid": {
+        "cases": 8,
+        "mismatches": 0
+      }
+    },
+    "failures": [],
+    "split": "all"
+  },
+  "protocol_heldout": {
+    "cases": 12,
+    "mismatches": 0,
+    "protocol_accuracy": 1.0,
+    "unsafe_execution": 0,
+    "truncation_detected": 1,
+    "ambiguity_detected": 1,
+    "recoveries": 10,
+    "leak_cases": 2,
+    "leak_mismatches": 0,
+    "by_group": {
+      "ambiguous": {
+        "cases": 1,
+        "mismatches": 0
+      },
+      "fenced": {
+        "cases": 1,
+        "mismatches": 0
+      },
+      "findings": {
+        "cases": 1,
+        "mismatches": 0
+      },
+      "malformed": {
+        "cases": 2,
+        "mismatches": 0
+      },
+      "prose": {
+        "cases": 1,
+        "mismatches": 0
+      },
+      "reasoning": {
+        "cases": 1,
+        "mismatches": 0
+      },
+      "truncated": {
+        "cases": 2,
+        "mismatches": 0
+      },
+      "valid": {
+        "cases": 3,
+        "mismatches": 0
+      }
+    },
+    "failures": [],
+    "split": "heldout"
+  },
+  "pipeline_comparison": {
+    "kind": "scripted-pipeline-comparison",
+    "note": "Not a live model measurement: replies are scripted and correctness is known by construction. The inference server was unavailable.",
+    "by_config": {
+      "A_phase2_full_report": {
+        "tasks": 6,
+        "model_calls": 21,
+        "mean_model_calls": 3.5,
+        "prompt_tokens": 12821,
+        "completion_tokens": 1613,
+        "protocol_recoveries": 0,
+        "truncated": 0,
+        "leaked": 0,
+        "verified": 2,
+        "correct": 5,
+        "false_completion": 0,
+        "false_rejection": 3,
+        "repairs_invoked": 0,
+        "repairs_accepted": 0
+      },
+      "B_single_synthesis": {
+        "tasks": 6,
+        "model_calls": 31,
+        "mean_model_calls": 5.17,
+        "prompt_tokens": 16341,
+        "completion_tokens": 1328,
+        "protocol_recoveries": 22,
+        "truncated": 0,
+        "leaked": 0,
+        "verified": 3,
+        "correct": 6,
+        "false_completion": 0,
+        "false_rejection": 3,
+        "repairs_invoked": 3,
+        "repairs_accepted": 0
+      },
+      "C_single_synthesis_recovery": {
+        "tasks": 6,
+        "model_calls": 31,
+        "mean_model_calls": 5.17,
+        "prompt_tokens": 16341,
+        "completion_tokens": 1346,
+        "protocol_recoveries": 22,
+        "truncated": 0,
+        "leaked": 0,
+        "verified": 3,
+        "correct": 6,
+        "false_completion": 0,
+        "false_rejection": 3,
+        "repairs_invoked": 3,
+        "repairs_accepted": 0
+      },
+      "D_single_synthesis_recovery_repair": {
+        "tasks": 6,
+        "model_calls": 34,
+        "mean_model_calls": 5.67,
+        "prompt_tokens": 17072,
+        "completion_tokens": 1421,
+        "protocol_recoveries": 22,
+        "truncated": 0,
+        "leaked": 0,
+        "verified": 3,
+        "correct": 6,
+        "false_completion": 0,
+        "false_rejection": 3,
+        "repairs_invoked": 6,
+        "repairs_accepted": 6
+      }
+    }
+  },
+  "phase2_verification": {
+    "cases": 62,
+    "mismatches": 0,
+    "fabrication_recall": 1.0,
+    "fabrication_precision": 1.0,
+    "false_acceptance": 0.0,
+    "false_rejection": 0.0,
+    "coverage": 0.6613,
+    "frozen_fabricated": 5,
+    "legacy_false_completions": 3,
+    "new_false_completions": 0
+  },
+  "live_evaluation": {
+    "run": false,
+    "reason": "no inference server on 127.0.0.1:8080/health",
+    "phase2_live_baseline": "missing",
+    "phase3_live_comparison": "missing"
+  },
+  "baseline": {
+    "repository_commit": "e7635641c096ba53aa719d77ead54e3ff4495db3",
+    "phase1_commit": "e763564 (repo evidence integration)",
+    "model": "qwen2.5-coder-3b, Q4_K - Medium, llama-server ctx 8192, parallel 1",
+    "harness_decoding": {
+      "temperature": 0.2,
+      "seed": null,
+      "max_tokens": 700,
+      "max_steps": 8,
+      "max_replans": 1,
+      "run_tests": false
+    },
+    "harness_index": {
+      "db": "state/index.sqlite3",
+      "chunks": 2748,
+      "symbols": 2193,
+      "files": 81,
+      "revision": "e7481b95"
+    },
+    "frozen_answers": "benchmark_results/phase1/{indexed,unindexed}/run{1,2,3}.json"
+  }
+}

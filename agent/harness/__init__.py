@@ -9,9 +9,11 @@ from agent.harness.context import (
     ContextPlan,
     ContextPlanner,
 )
+from agent.harness.calls import CallLog, ModelCall
 from agent.harness.claims import Diagnostic
 from agent.harness.evaluation import Evaluation, assess
 from agent.harness.evidence import EvidenceEntry, EvidenceRegistry
+from agent.harness.findings import Finding, FindingStore
 from agent.harness.harness import (
     STAGES,
     Harness,
@@ -24,6 +26,7 @@ from agent.harness.harness import (
 from agent.harness.knowledge import KnowledgeIndex
 from agent.harness.memory import MemoryStore
 from agent.harness.orchestrator import Orchestrator, Plan, classify, format_plan
+from agent.harness.protocol import parse_protocol, strip_protocol_leak
 from agent.harness.registry import ToolRegistry
 from agent.harness.requirements import (
     Requirement,
@@ -46,6 +49,7 @@ from agent.harness.verify import (
 
 __all__ = [
     "AnswerPlan",
+    "CallLog",
     "ChatEnhancer",
     "ContextBudget",
     "ContextBuilder",
@@ -57,12 +61,15 @@ __all__ = [
     "Evaluation",
     "EvidenceEntry",
     "EvidenceRegistry",
+    "Finding",
+    "FindingStore",
     "Harness",
     "HarnessConfig",
     "HarnessResult",
     "KnowledgeIndex",
     "MemoryStore",
     "Metrics",
+    "ModelCall",
     "MetricsStore",
     "Orchestrator",
     "Plan",
@@ -90,7 +97,9 @@ __all__ = [
     "format_plan",
     "format_result",
     "index_summary",
+    "parse_protocol",
     "plan_answer",
     "quality_gate",
+    "strip_protocol_leak",
     "verify_answer",
 ]

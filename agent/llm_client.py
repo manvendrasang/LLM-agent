@@ -73,6 +73,9 @@ class LLMResponse:
     # Empty for a text reply: a host that ignores ``tools`` answers in prose,
     # and the caller falls back to its own text protocol.
     tool_calls: tuple[ToolCall, ...] = ()
+    # The host's own reason the reply stopped (``stop``, ``length``, ...).
+    # ``None`` means the host did not say, which is not the same as ``stop``.
+    finish_reason: str | None = None
 
 
 def _validate_messages(messages: list[dict[str, str]]) -> None:
@@ -376,6 +379,7 @@ class LocalLLMClient:
             if not isinstance(usage, dict):
                 raise TypeError("usage is not an object")
 
+            finish = choice.get("finish_reason")
             return LLMResponse(
                 text=text,
                 model=response_model,
@@ -390,6 +394,7 @@ class LocalLLMClient:
                     if isinstance(choice.get("message"), dict)
                     else None
                 ),
+                finish_reason=finish if isinstance(finish, str) else None,
             )
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMResponseError(
@@ -510,6 +515,7 @@ class ChatStream:
         self.total_tokens: int | None = None
         self.first_token_seconds: float | None = None
         self.latency_seconds: float | None = None
+        self.finish_reason: str | None = None
 
         self._started = False
 
@@ -535,6 +541,9 @@ class ChatStream:
         choice = choices[0]
         if not isinstance(choice, dict):
             raise LLMResponseError("Streaming chunk has an invalid choice")
+        finish = choice.get("finish_reason")
+        if isinstance(finish, str):
+            self.finish_reason = finish
 
         chunk_logprobs = _parse_logprobs(choice.get("logprobs"))
         if chunk_logprobs:

@@ -120,7 +120,9 @@ class VerificationReport:
 
     def failure_codes(self) -> tuple[str, ...]:
         """Stable codes such as ``missing-deliverable:count:risk``."""
-        codes = [f"{check.name}:failed" for check in self.failures]
+        codes = [
+            f"{check.category or check.name}:failed" for check in self.failures
+        ]
         codes.extend(
             f"{getattr(item, 'category', 'claim')}:"
             f"{getattr(item, 'claimed_location', '') or 'answer'}"
@@ -302,6 +304,47 @@ def check_protocol_leak(answer: str) -> Check:
             "protocol-leak",
         )
     return Check("protocol-leak", True, "ordinary JSON answer")
+
+
+_EVIDENCE_ID = re.compile(r"\bE(\d{1,5})\b")
+
+
+def check_evidence_references(answer: str, registry=None) -> Check:
+    """Every ``E<n>`` the answer cites must exist in this run's registry.
+
+    Synthesis receives evidence ids and may be tempted to invent one. An
+    unknown id is a fabricated reference, not a formatting defect.
+    """
+    text = answer.strip() if isinstance(answer, str) else ""
+    if registry is None:
+        return Check("evidence-references", True, "no evidence registry")
+    ids = sorted({f"E{value}" for value in _EVIDENCE_ID.findall(text)})
+    if not ids:
+        return Check("evidence-references", True, "no evidence id cited")
+    known = set(registry.ids())
+    unknown = [value for value in ids if value not in known]
+    if unknown:
+        return Check(
+            "evidence-references",
+            False,
+            "the answer cites unknown evidence id(s): " + ", ".join(unknown),
+            "unknown-evidence",
+        )
+    return Check(
+        "evidence-references", True, f"{len(ids)} evidence id(s) resolve"
+    )
+
+
+def check_complete_output(answer: str, truncated: bool) -> Check:
+    """A reply that hit the token limit is not a finished deliverable."""
+    if not truncated:
+        return Check("complete-output", True, "the response finished normally")
+    return Check(
+        "complete-output",
+        False,
+        "the response hit the token limit and is incomplete",
+        "truncated-output",
+    )
 
 
 def check_citations(answer: str, source_count: int) -> Check:
@@ -583,6 +626,7 @@ def final_report(
     tests_check: Check | None = None,
     source_count: int = 0,
     requirements: Sequence[object] | None = None,
+    truncated: bool = False,
 ) -> tuple[VerificationReport, dict]:
     """The whole decision path for one final answer.
 
@@ -612,6 +656,8 @@ def final_report(
     checks.append(check_code_symbols(text, codebase))
 
     checks.append(check_protocol_leak(text))
+    checks.append(check_evidence_references(text, registry))
+    checks.append(check_complete_output(text, truncated))
     plan = plan_answer(goal, intent=intent)
     completeness = answer_issues(text, plan)
     checks.append(

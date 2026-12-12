@@ -89,9 +89,9 @@
     "unverifiable_claim_rate": 0.1429,
     "verification_coverage": 0.625,
     "verification_latency_ms": {
-      "mean": 3.584,
-      "p50": 1.446,
-      "p95": 15.088
+      "mean": 9.806,
+      "p50": 4.139,
+      "p95": 42.972
     },
     "deterministic_claim_checks": {
       "cases": 11,
@@ -125,7 +125,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 2.422
+        "latency_ms": 7.491
       },
       {
         "id": "pos-excerpt-omission",
@@ -143,7 +143,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.109
+        "latency_ms": 3.623
       },
       {
         "id": "pos-excerpt-chat",
@@ -160,7 +160,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.455
+        "latency_ms": 4.876
       },
       {
         "id": "pos-citation-context",
@@ -177,7 +177,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.132
+        "latency_ms": 3.69
       },
       {
         "id": "pos-constant-value-2",
@@ -194,7 +194,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 15.618
+        "latency_ms": 42.972
       },
       {
         "id": "pos-qualified-claim",
@@ -211,7 +211,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 0.755
+        "latency_ms": 1.719
       },
       {
         "id": "pos-proposed-with-import",
@@ -228,7 +228,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.437
+        "latency_ms": 3.814
       },
       {
         "id": "pos-external-library",
@@ -245,7 +245,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 1.03
+        "latency_ms": 2.434
       },
       {
         "id": "pos-valid-risk-report-phase1-goal",
@@ -262,7 +262,7 @@
         "categories": [],
         "failed_checks": [],
         "diagnostics": [],
-        "latency_ms": 5.885
+        "latency_ms": 15.32
       },
       {
         "id": "neg-fab-excerpt-harness",
@@ -296,7 +296,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 15.088
+        "latency_ms": 45.361
       },
       {
         "id": "neg-fab-excerpt-research",
@@ -330,7 +330,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 6.422
+        "latency_ms": 15.09
       },
       {
         "id": "neg-wrong-constant-excerpt",
@@ -383,7 +383,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 11.674
+        "latency_ms": 27.474
       },
       {
         "id": "neg-invented-constant-fence",
@@ -417,7 +417,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 3.148
+        "latency_ms": 7.227
       },
       {
         "id": "neg-prose-symbol-harness",
@@ -463,7 +463,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 6.207
+        "latency_ms": 18.355
       },
       {
         "id": "neg-invented-import-prose",
@@ -497,7 +497,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.685
+        "latency_ms": 4.463
       },
       {
         "id": "neg-missing-file-citation",
@@ -531,7 +531,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.662
+        "latency_ms": 1.797
       },
       {
         "id": "neg-invalid-range-reversed",
@@ -565,7 +565,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.613
+        "latency_ms": 1.785
       },
       {
         "id": "neg-irrelevant-taskmanager",
@@ -599,7 +599,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.991
+        "latency_ms": 5.321
       },
       {
         "id": "neg-stale-chat",
@@ -633,7 +633,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 1.352
+        "latency_ms": 3.526
       },
       {
         "id": "neg-contaminated-run",
@@ -667,7 +667,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.804
+        "latency_ms": 2.279
       },
       {
         "id": "neg-two-risks",
@@ -713,7 +713,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 2.898
+        "latency_ms": 8.203
       },
       {
         "id": "neg-meta-risks",
@@ -759,7 +759,7 @@
             "repairable": true
           }
         ],
-        "latency_ms": 0.772
+        "latency_ms": 2.477
       },
       {
         "id": "sem-guarantee",
@@ -799,7 +799,7 @@
             "repairable": false
           }
         ],
-        "latency_ms": 0.942
+        "latency_ms": 2.967
       },
       {
         "id": "sem-always",
@@ -830,7 +830,7 @@
             "repairable": false
           }
         ],
-        "latency_ms": 0.916
+        "latency_ms": 3.085
       }
     ]
   }

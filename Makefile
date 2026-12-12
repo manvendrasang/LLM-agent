@@ -23,8 +23,10 @@ SNAPSHOT ?= state/corpus-head
 # Phase 2: offline verification records, and live runs when a server is up.
 PHASE2_RESULTS ?= benchmark_results/phase2
 PHASE2_GOAL ?= Analyze the architecture of this repository, identify three reliability risks, and provide evidence from the source code.
+# Phase 3: deterministic protocol suite and the scripted pipeline comparison.
+PHASE3_RESULTS ?= benchmark_results/phase3
 
-.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-indexed harness-index harness-index-status harness-unindexed harness-status ui test clean-index verify-suite verify-heldout verify-frozen verify-all phase2-live
+.PHONY: help index-measure index-status snapshot measure eval-offline eval-live eval-chat-unindexed eval-chat-gating harness harness-indexed harness-index harness-index-status harness-unindexed harness-status ui test clean-index verify-suite verify-heldout verify-frozen verify-all phase2-live protocol-suite protocol-heldout phase3-eval phase3-all
 
 help:
 	@echo "make index-measure  rebuild the frozen measurement index from HEAD"
@@ -41,6 +43,9 @@ help:
 	@echo "make harness-status  recent harness runs and their evaluations"
 	@echo "make verify-all     adversarial suite, held-out split, frozen comparison"
 	@echo "make phase2-live    five live runs per configuration (needs llama-server)"
+	@echo "make protocol-suite deterministic protocol adversarial suite"
+	@echo "make phase3-eval    scripted Phase 3 pipeline comparison"
+	@echo "make phase3-all     protocol suite, held-out split, pipeline comparison"
 	@echo "make ui              browser UI on http://127.0.0.1:8765/; starts llama-server too"
 	@echo "make test           unit tests (no network or model)"
 
@@ -152,6 +157,23 @@ phase2-live:
 
 harness-status:
 	$(PYTHON) -m agent.harness --db $(HARNESS_DB) --status
+
+# Phase 3: no model and no network. The labels live in evals/protocol_cases.json
+# and the parser never reads them.
+protocol-suite:
+	$(PYTHON) -m agent.protocol_evals --split all \
+		--json $(PHASE3_RESULTS)/protocol-adversarial.json
+
+protocol-heldout:
+	$(PYTHON) -m agent.protocol_evals --split heldout \
+		--json $(PHASE3_RESULTS)/protocol-heldout.json
+
+# Scripted pipeline comparison: not a live model measurement. See the module
+# docstring and PHASE_3_REPORT.md.
+phase3-eval:
+	$(PYTHON) -m agent.phase3_evals --json $(PHASE3_RESULTS)/pipeline-comparison.json
+
+phase3-all: protocol-suite protocol-heldout phase3-eval
 
 ui:
 	$(PYTHON) -m agent.webapp

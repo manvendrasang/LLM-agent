@@ -1,0 +1,209 @@
+{
+  "cases": 12,
+  "mismatches": 0,
+  "protocol_accuracy": 1.0,
+  "unsafe_execution": 0,
+  "truncation_detected": 1,
+  "ambiguity_detected": 1,
+  "recoveries": 10,
+  "leak_cases": 2,
+  "leak_mismatches": 0,
+  "by_group": {
+    "ambiguous": {
+      "cases": 1,
+      "mismatches": 0
+    },
+    "fenced": {
+      "cases": 1,
+      "mismatches": 0
+    },
+    "findings": {
+      "cases": 1,
+      "mismatches": 0
+    },
+    "malformed": {
+      "cases": 2,
+      "mismatches": 0
+    },
+    "prose": {
+      "cases": 1,
+      "mismatches": 0
+    },
+    "reasoning": {
+      "cases": 1,
+      "mismatches": 0
+    },
+    "truncated": {
+      "cases": 2,
+      "mismatches": 0
+    },
+    "valid": {
+      "cases": 3,
+      "mismatches": 0
+    }
+  },
+  "failures": [],
+  "split": "heldout",
+  "rows": [
+    {
+      "id": "valid-native",
+      "group": "valid",
+      "split": "heldout",
+      "expected": "tool",
+      "actual": "tool",
+      "tool": "read_file",
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "balanced",
+      "mismatches": []
+    },
+    {
+      "id": "valid-empty-findings",
+      "group": "valid",
+      "split": "heldout",
+      "expected": "findings",
+      "actual": "findings",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "balanced",
+      "mismatches": []
+    },
+    {
+      "id": "valid-final-unicode",
+      "group": "valid",
+      "split": "heldout",
+      "expected": "final",
+      "actual": "final",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "balanced",
+      "mismatches": []
+    },
+    {
+      "id": "fenced-with-prose",
+      "group": "fenced",
+      "split": "heldout",
+      "expected": "final",
+      "actual": "final",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "fence",
+      "mismatches": []
+    },
+    {
+      "id": "thinking-line",
+      "group": "reasoning",
+      "split": "heldout",
+      "expected": "final",
+      "actual": "final",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "reasoning",
+      "mismatches": []
+    },
+    {
+      "id": "malformed-args-list",
+      "group": "malformed",
+      "split": "heldout",
+      "expected": "invalid",
+      "actual": "invalid",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "balanced",
+      "mismatches": []
+    },
+    {
+      "id": "malformed-tool-type",
+      "group": "malformed",
+      "split": "heldout",
+      "expected": "invalid",
+      "actual": "invalid",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "balanced",
+      "mismatches": []
+    },
+    {
+      "id": "truncated-final",
+      "group": "truncated",
+      "split": "heldout",
+      "expected": "invalid",
+      "actual": "invalid",
+      "tool": null,
+      "truncated": true,
+      "ambiguous": false,
+      "recovered": "truncated",
+      "mismatches": []
+    },
+    {
+      "id": "truncated-prose",
+      "group": "truncated",
+      "split": "heldout",
+      "expected": "final",
+      "actual": "final",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "prose",
+      "mismatches": []
+    },
+    {
+      "id": "tool-and-final",
+      "group": "ambiguous",
+      "split": "heldout",
+      "expected": "invalid",
+      "actual": "invalid",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": true,
+      "recovered": "ambiguous",
+      "mismatches": []
+    },
+    {
+      "id": "prose-with-braces",
+      "group": "prose",
+      "split": "heldout",
+      "expected": "final",
+      "actual": "final",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "prose",
+      "mismatches": []
+    },
+    {
+      "id": "findings-not-list",
+      "group": "findings",
+      "split": "heldout",
+      "expected": "invalid",
+      "actual": "invalid",
+      "tool": null,
+      "truncated": false,
+      "ambiguous": false,
+      "recovered": "balanced",
+      "mismatches": []
+    }
+  ],
+  "leaks": [
+    {
+      "id": "leak-ordinary-json",
+      "split": "heldout",
+      "expected": "{\"risks\": [\"a\"]}",
+      "actual": "{\"risks\": [\"a\"]}",
+      "ok": true
+    },
+    {
+      "id": "leak-ordinary-summary",
+      "split": "heldout",
+      "expected": "{\"summary\": \"real\"}",
+      "actual": "{\"summary\": \"real\"}",
+      "ok": true
+    }
+  ]
+}

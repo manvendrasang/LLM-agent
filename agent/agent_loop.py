@@ -131,6 +131,12 @@ class AgentResult:
     verify_output: str = ""
     total_ms: float = 0.0
     tokens: int = 0
+    # Compact findings a step returned instead of a full report.
+    findings: tuple[dict, ...] = ()
+    # The protocol outcome of the reply that ended the run, for telemetry.
+    protocol: str = ""
+    recovery: str = ""
+    truncated: bool = False
 
     @property
     def tools_used(self) -> tuple[str, ...]:
@@ -141,11 +147,14 @@ class AgentResult:
 
 @dataclass(frozen=True)
 class Action:
-    kind: str  # "tool", "final", "invalid"
+    kind: str  # "tool", "final", "findings", "invalid"
     tool: str | None = None
     arguments: dict = field(default_factory=dict)
     text: str = ""
     reason: str = ""
+    findings: tuple[dict, ...] = ()
+    recovery: str = ""
+    truncated: bool = False
 
 
 def _balanced_object(text: str) -> str | None:
@@ -178,75 +187,39 @@ def _balanced_object(text: str) -> str | None:
 
 
 def parse_action(reply: str) -> Action:
-    """Read one action from a model reply, tolerating fences and chatter."""
-    if not isinstance(reply, str):
-        return Action("invalid", reason="reply is not text")
+    """Read one action from a model reply, tolerating fences and chatter.
 
-    stripped = reply.strip()
-    candidates: list[str] = []
-    if "```" in stripped:
-        for block in stripped.split("```")[1::2]:
-            body = block.split("\n", 1)
-            fenced = body[1] if len(body) == 2 else ""
-            if fenced.strip():
-                candidates.append(fenced.strip())
-    balanced = _balanced_object(stripped)
-    if balanced:
-        candidates.append(balanced)
-    candidates.append(stripped)
+    The parsing rules live in ``agent.harness.protocol`` so the harness and the
+    CLI loop agree on what is recoverable and what is ambiguous. A tool call is
+    returned only when exactly one complete protocol object was found.
+    """
+    # Imported here, not at module scope: ``agent.harness`` imports this
+    # module, so a top-level import would be a cycle.
+    from agent.harness.protocol import parse_protocol
 
-    object_seen = False
-    for candidate in candidates:
-        try:
-            data: Any = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        object_seen = True
-        if "final" in data:
-            final = data["final"]
-            if isinstance(final, str) and final.strip():
-                return Action("final", text=final.strip())
-            return Action("invalid", reason="'final' must be a non-empty string")
-        if "tool" in data:
-            tool = data["tool"]
-            arguments = data.get("arguments", {})
-            if not isinstance(tool, str) or not tool.strip():
-                return Action("invalid", reason="'tool' must be a non-empty string")
-            if not isinstance(arguments, dict):
-                return Action(
-                    "invalid", reason="'arguments' must be a JSON object"
-                )
-            return Action("tool", tool=tool.strip(), arguments=dict(arguments))
-        if "name" in data:
-            # The shape a model trained on native tools emits when the host
-            # templates the tools but does not parse the reply: a function name
-            # and its arguments, without the "tool" key this protocol uses.
-            name = data["name"]
-            arguments = data.get("arguments", {})
-            if (
-                isinstance(name, str)
-                and name.strip()
-                and isinstance(arguments, dict)
-            ):
-                return Action("tool", tool=name.strip(), arguments=dict(arguments))
-
-    if object_seen:
+    result = parse_protocol(reply)
+    if result.kind == "tool":
         return Action(
-            "invalid", reason="JSON object needs a 'tool' or a 'final' key"
+            "tool",
+            tool=result.tool,
+            arguments=dict(result.arguments),
+            recovery=result.recovered,
         )
-    if TOOL_KEY.search(stripped):
-        # A tool call that did not parse is not an answer. Treating it as one
-        # ended runs with a write that was never made; say what is wrong and
-        # let the model retry with valid JSON.
+    if result.kind == "findings":
         return Action(
-            "invalid",
-            reason="the tool call is not valid JSON (check quoting and escaping)",
+            "findings",
+            text=result.text,
+            findings=tuple(result.findings),
+            recovery=result.recovered,
         )
-    # Plain prose is a final answer: the model ignored the protocol, but
-    # failing the run over formatting would be worse than reading it.
-    return Action("final", text=stripped)
+    if result.kind == "final":
+        return Action(
+            "final", text=result.text, recovery=result.recovered
+        )
+    return Action(
+        "invalid", reason=result.reason, recovery=result.recovered,
+        truncated=result.truncated,
+    )
 
 
 def _accepts_tools(client: Any) -> bool:
@@ -696,6 +669,10 @@ class CodingAgent:
         tokens = 0
         invalid = 0
         nudged = False
+        findings: tuple[dict, ...] = ()
+        protocol = ""
+        recovery = ""
+        truncated = False
         # Offer native tools on the first turn, and keep offering them only if
         # the host answered with a tool call: a host that templates the schemas
         # into the prompt but answers in prose is following the text protocol,
@@ -970,6 +947,22 @@ class CodingAgent:
                     break
                 continue
 
+            protocol = action.kind
+            recovery = action.recovery
+            truncated = action.truncated
+            if action.kind == "findings":
+                # A compact step result: findings are not a user-facing
+                # deliverable, so the answer guards do not apply.
+                findings = action.findings
+                answer = action.text
+                final_step = AgentStep(
+                    index, "final", None, {}, True, action.text, response.text
+                )
+                steps.append(final_step)
+                self._step_seen(final_step)
+                completed = True
+                break
+
             answer = action.text
             objection = self._answer_objection(answer, task, steps)
             if objection is not None:
@@ -1046,6 +1039,10 @@ class CodingAgent:
             verify_output=verify_output,
             total_ms=(time.perf_counter() - started) * 1000.0,
             tokens=tokens,
+            findings=findings,
+            protocol=protocol,
+            recovery=recovery,
+            truncated=truncated,
         )
         if self.store is not None:
             # Only a completed run is final. A run that stopped at the step

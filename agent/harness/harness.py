@@ -37,6 +37,7 @@ from agent.security import Policy
 from agent.tools import Workspace
 from agent.trace import Tracer
 
+from agent.harness.calls import CallLog, JSON_FORMAT, PROSE_FORMAT
 from agent.harness.codebase import CodebaseMap
 from agent.harness.context import (
     ContextBuilder,
@@ -47,6 +48,7 @@ from agent.harness.context import (
 )
 from agent.harness.evaluation import Evaluation, assess
 from agent.harness.evidence import EvidenceRegistry
+from agent.harness.findings import FindingStore
 from agent.harness.knowledge import KnowledgeIndex
 from agent.harness.memory import MemoryStore
 from agent.harness.orchestrator import (
@@ -56,7 +58,9 @@ from agent.harness.orchestrator import (
     classify,
     format_plan,
 )
+from agent.harness.protocol import merge_continuation, strip_protocol_leak
 from agent.harness.registry import ToolRegistry
+from agent.harness.requirements import derive_requirements
 from agent.harness.research import (
     ArxivProvider,
     ResearchPipeline,
@@ -78,6 +82,7 @@ from agent.harness.tasks import (
 from agent.harness.telemetry import Metrics, MetricsStore
 from agent.repo_index import IndexUnavailableError, index_root_problem, open_index
 from agent.harness.verify import (
+    EVIDENCE_CHECKS,
     Check,
     VerificationReport,
     check_answer,
@@ -111,6 +116,11 @@ class HarnessConfig:
     observation_chars: int = 3000
     temperature: float = 0.2
     max_tokens: int = 700
+    # The final synthesis gets its own budget so a step's short reply does not
+    # starve the deliverable. Zero means "use max_tokens".
+    synthesis_max_tokens: int = 0
+    # One bounded continuation when the synthesis hits the token limit.
+    continuation: bool = True
     synthesise: bool = True
     run_tests: bool = True
     # stage -> "provider[:model]". An unlisted stage uses the harness's own
@@ -139,6 +149,7 @@ class StepOutcome:
     verification: VerificationReport | None = None
     tokens: int = 0
     context_tokens: int = 0
+    findings: tuple = ()
 
 
 def index_summary(index, workspace_root: str | Path) -> dict:
@@ -198,6 +209,9 @@ class HarnessResult:
     context_tokens: int = 0
     metrics: dict | None = None
     routes: tuple[dict, ...] = ()
+    findings: dict | None = None
+    model_calls: tuple[dict, ...] = ()
+    truncated: bool = False
     # Evidence delivery for the whole run: index revision and staleness,
     # candidates versus selected, retrieved versus injected tokens, budget
     # utilisation and whether only AST records were available.
@@ -232,12 +246,14 @@ class SpecialistRunner:
         chat,
         registry: ToolRegistry,
         config: HarnessConfig,
+        calls: CallLog | None = None,
     ) -> None:
         # A callable rather than a client: the harness owns which stage this
         # loop runs as, so the model behind it is a routing decision.
         self._chat = chat
         self.registry = registry
         self.config = config
+        self.calls = calls or CallLog()
 
     def _system(
         self,
@@ -279,13 +295,15 @@ Reply with exactly one JSON object and nothing else.
 To use a tool:
 {{"tool": "read_file", "arguments": {{"path": "agent/chat.py"}}}}
 
-When this step is complete:
-{{"final": "the result of this step, complete enough to use"}}
+When this step is complete, reply with compact findings, not a report:
+{{"findings": [{{"kind": "observation", "claim": "one sentence", "evidence": ["E1"], "locations": ["path:1-2"]}}], "summary": "one line"}}
 
 Rules:
 - Never invent file contents, command output, test results or citations.
 - Read a file before you write it.
 - If a tool fails, read the error and adjust; do not repeat the same call.
+- Use only evidence ids that appear in the context or observations. A finding with no evidence is unverified.
+- Do not write the final report here; the harness synthesises it from your findings.
 - Keep every reply to one JSON object, at most {min(specialist.max_steps, self.config.max_steps) - 1} tool calls.
 """
 
@@ -339,6 +357,18 @@ Rules:
             if item.kind == "tool" and item.tool
         )
         answer = result.answer.strip()
+        if not answer and result.findings:
+            answer = "; ".join(
+                str(item.get("claim", ""))[:120]
+                for item in result.findings
+                if item.get("claim")
+            )
+        self.calls.annotate_last(
+            stage=STAGE_STEP,
+            protocol=result.protocol or ("valid" if answer else "invalid"),
+            recovery=result.recovery or "none",
+            truncated=result.truncated,
+        )
         if answer:
             return StepOutcome(
                 step=step,
@@ -346,6 +376,7 @@ Rules:
                 ok=True,
                 tools=tools,
                 tokens=result.tokens,
+                findings=tuple(result.findings),
             )
         invalid = sum(1 for item in result.steps if item.kind == "invalid")
         failure = (
@@ -412,8 +443,11 @@ class Harness:
             on_result=self._record_tool_evidence,
         )
         self.router = self._build_router(client)
+        self.calls = CallLog()
+        self._synthesise_chat = self._chat_for(STAGE_SYNTHESISE)
+        self._repair_chat = self._chat_for(STAGE_REPAIR)
         self.runner = SpecialistRunner(
-            self._chat_for(STAGE_STEP), self.registry, self.config
+            self._chat_for(STAGE_STEP), self.registry, self.config, self.calls
         )
         self._source_count = 0
         # One registry per run: evidence ids are stable within the answer that
@@ -421,6 +455,7 @@ class Harness:
         self.evidence = EvidenceRegistry(
             workspace.root, revision=self.index_info.get("revision") or ""
         )
+        self.findings = FindingStore(self.evidence)
 
     # -- evidence ------------------------------------------------------
 
@@ -468,8 +503,20 @@ class Harness:
         return router
 
     def _chat_for(self, stage: str):
+        requested = JSON_FORMAT if stage == STAGE_STEP else PROSE_FORMAT
+
         def chat(messages, **options):
-            return self.router.chat(stage, messages, **options)
+            started = time.perf_counter()
+            response = self.router.chat(stage, messages, **options)
+            self.calls.add(
+                stage=stage,
+                requested_format=requested,
+                response=response,
+                max_tokens=options.get("max_tokens"),
+                wall_ms=(time.perf_counter() - started) * 1000.0,
+                repair=stage == STAGE_REPAIR,
+            )
+            return response
 
         return chat
 
@@ -612,47 +659,171 @@ class Harness:
 
     # -- synthesis -----------------------------------------------------
 
-    def _synthesise(self, goal: str, outcomes: Sequence[StepOutcome]) -> str:
-        usable = [outcome for outcome in outcomes if outcome.answer.strip()]
-        if not usable:
-            return ""
-        body = "\n\n".join(
-            f"## {outcome.step.title} ({outcome.step.agent})\n{outcome.answer}"
-            for outcome in usable
+    def _synthesis_prompt(
+        self,
+        goal: str,
+        outcomes: Sequence[StepOutcome],
+        *,
+        intent: str,
+        requirements: Sequence[object],
+        contradictions: Sequence[str],
+    ) -> str:
+        """The one synthesis prompt: evidence, findings, limits, requirements.
+
+        Authoritative source evidence and generated findings are separate
+        blocks. A finding is not a fact, and the prompt says so.
+        """
+        evidence_lines = [
+            f"- {entry.evidence_id} {entry.reference}"
+            + (f" symbols={','.join(entry.symbols)}" if entry.symbols else "")
+            for entry in self.evidence.authoritative()[:40]
+        ]
+        evidence_block = "\n".join(evidence_lines) or (
+            "- (no authoritative source evidence was retrieved)"
         )
-        if not self.config.synthesise:
-            return usable[-1].answer
-        prompt = f"""You are the harness summariser. The goal was:
+        findings_block = self.findings.render() or "- (no findings)"
+        requirement_lines = [
+            f"- {getattr(item, 'description', str(item))}"
+            for item in requirements
+        ] or ["- (none stated)"]
+        result_lines: list[str] = []
+        for outcome in outcomes:
+            status = "ok" if outcome.ok else "failed"
+            result_lines.append(
+                f"- {outcome.step.title} ({outcome.step.agent}): {status}"
+            )
+            if not outcome.ok and outcome.failure:
+                result_lines.append(f"  failure: {outcome.failure[:300]}")
+        contradiction_block = "\n".join(
+            f"- {item}" for item in contradictions
+        ) or "- none detected"
+        return f"""You are the harness synthesiser. Write the final deliverable for the user.
+
+Goal:
 {goal}
 
-The specialists produced:
-{body}
+Intent: {intent}
 
-Write the final deliverable for the user. Keep concrete results (files changed,
-commands run, test outcomes, citations). Do not invent anything that is not in
-the work above; if a step failed, say so plainly. Use Markdown headings only
-when they help."""
+Explicit requirements:
+{chr(10).join(requirement_lines)}
+
+Authoritative source evidence (the only evidence you may cite):
+{evidence_block}
+
+Findings from the work (generated; not authoritative facts):
+{findings_block}
+
+Execution results:
+{chr(10).join(result_lines) or '- (no steps ran)'}
+
+Known uncertainties and contradictions:
+{contradiction_block}
+
+Rules:
+- Cite only evidence ids from the authoritative list above. Do not invent an id, an excerpt or a symbol.
+- A finding marked unverified or unsupported must be presented as uncertain, not as fact.
+- Keep concrete results: files changed, commands run, test outcomes, citations.
+- If a step failed, say so plainly.
+- Answer every explicit requirement. Use Markdown headings only when they help.
+- Reply with the deliverable itself, not a JSON object.
+"""
+
+    def _synthesise(
+        self,
+        goal: str,
+        outcomes: Sequence[StepOutcome],
+        *,
+        intent: str,
+        requirements: Sequence[object],
+        contradictions: Sequence[str],
+    ) -> tuple[str, bool]:
+        """One final synthesis, with one bounded continuation if truncated."""
+        usable = [
+            outcome
+            for outcome in outcomes
+            if outcome.answer.strip() or outcome.findings
+        ]
+        if not usable:
+            return "", False
+        if not self.config.synthesise:
+            return usable[-1].answer, False
+        prompt = self._synthesis_prompt(
+            goal,
+            outcomes,
+            intent=intent,
+            requirements=requirements,
+            contradictions=contradictions,
+        )
+        messages = [
+            {
+                "role": "system",
+                "content": "You synthesise verified work into one deliverable. "
+                "You never add claims or evidence the work does not support.",
+            },
+            {"role": "user", "content": prompt},
+        ]
+        max_tokens = self.config.synthesis_max_tokens or self.config.max_tokens
         try:
-            response = self.router.chat(
-                STAGE_SYNTHESISE,
-                [
-                    {
-                        "role": "system",
-                        "content": "You summarise verified work. You never add "
-                        "claims the work does not support.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
+            response = self._synthesise_chat(
+                messages,
                 temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
+                max_tokens=max_tokens,
             )
-            text = response.text.strip()
         except Exception as exc:
-            return f"{usable[-1].answer}\n\n(Synthesis unavailable: {type(exc).__name__})"
-        return text or usable[-1].answer
+            return (
+                f"{usable[-1].answer}\n\n(Synthesis unavailable: "
+                f"{type(exc).__name__})",
+                False,
+            )
+        text = strip_protocol_leak(response.text.strip())
+        truncated = getattr(response, "finish_reason", None) == "length"
+        if truncated and text and self.config.continuation:
+            continued = self._continue_synthesis(messages, text, max_tokens)
+            if continued is not None:
+                extra = strip_protocol_leak(
+                    (getattr(continued, "text", "") or "").strip()
+                )
+                if extra:
+                    text = merge_continuation(text, extra)
+                truncated = (
+                    getattr(continued, "finish_reason", None) == "length"
+                )
+                self.calls.annotate_last(
+                    stage=STAGE_SYNTHESISE, continuation=True
+                )
+        return text or usable[-1].answer, truncated
+
+    def _continue_synthesis(
+        self, messages: Sequence[dict], partial: str, max_tokens: int
+    ):
+        """One continuation call; returns the response object or None."""
+        payload = [
+            *messages,
+            {"role": "assistant", "content": partial},
+            {
+                "role": "user",
+                "content": "Continue the deliverable exactly where it stopped. "
+                "Do not repeat any text already written and do not add a "
+                "heading that already exists.",
+            },
+        ]
+        try:
+            return self._synthesise_chat(
+                payload,
+                temperature=self.config.temperature,
+                max_tokens=max_tokens,
+            )
+        except Exception:
+            return None
 
     def _final_report(
-        self, goal: str, intent: str, answer: str, tests_check: Check | None
+        self,
+        goal: str,
+        intent: str,
+        answer: str,
+        tests_check: Check | None,
+        *,
+        truncated: bool = False,
     ) -> tuple[VerificationReport, dict]:
         """Checks plus completion semantics for one final answer.
 
@@ -669,41 +840,78 @@ when they help."""
             intent=intent,
             tests_check=tests_check,
             source_count=self._source_count,
+            truncated=truncated,
         )
 
-    def _repair_answer(self, goal: str, answer: str, failure: str) -> str:
-        """One rewrite after a failed final check; never a silent pass."""
+    def _repair_answer(
+        self,
+        goal: str,
+        answer: str,
+        report: VerificationReport,
+        summary: dict,
+    ) -> str:
+        """One targeted rewrite after a failed final check; never a silent pass.
+
+        The prompt names the failed claim, its category, the actual value and
+        the missing deliverable, and lists the valid evidence ids. It asks for
+        a correction, not a new report, so correct content survives.
+        """
+        failure_lines: list[str] = []
+        for item in list(report.diagnostics)[:8]:
+            failure_lines.append(
+                "- {category}: {claim} (at {location}; actual: {actual}; "
+                "missing: {missing})".format(
+                    category=getattr(item, "category", "claim"),
+                    claim=getattr(item, "claim", ""),
+                    location=getattr(item, "claimed_location", "") or "answer",
+                    actual=getattr(item, "actual", "") or "n/a",
+                    missing=getattr(item, "missing", "") or "n/a",
+                )
+            )
+        for check in report.failures:
+            if check.name in EVIDENCE_CHECKS:
+                continue
+            failure_lines.append(f"- {check.name}: {check.detail}")
+        for reason in summary.get("failure_reasons", [])[:8]:
+            line = f"- failure code: {reason}"
+            if line not in failure_lines:
+                failure_lines.append(line)
+        evidence_lines = [
+            f"- {entry.evidence_id} {entry.reference}"
+            for entry in self.evidence.authoritative()[:20]
+        ] or ["- (none)"]
         prompt = f"""The task was:
 {goal}
 
-Your final answer failed these checks:
-{failure}
+The answer failed these checks:
+{chr(10).join(failure_lines) or '- (no diagnostic detail)'}
+
+Valid evidence you may cite (do not invent an id):
+{chr(10).join(evidence_lines)}
 
 Answer:
 {answer}
 
-Rewrite the final deliverable so it passes them. Remove any claim about test
-results that were not actually run, close every code fence, and make each
-python block valid standalone Python (or label it as text). Use only project
-symbols and call signatures that actually exist in the workspace; do not invent
-arguments or APIs. Keep the verified content and do not add new claims."""
+Rewrite only the parts that failed. Keep every correct section and every valid
+citation. Do not add new claims or new evidence ids. Do not mention these
+instructions in the answer."""
         try:
-            response = self.router.chat(
-                STAGE_REPAIR,
+            response = self._repair_chat(
                 [
                     {
                         "role": "system",
-                        "content": "You repair final reports. You never claim "
-                        "work that the checks show was not done.",
+                        "content": "You repair a final deliverable. You never "
+                        "claim work that the checks show was not done.",
                     },
                     {"role": "user", "content": prompt},
                 ],
                 temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
+                max_tokens=self.config.synthesis_max_tokens
+                or self.config.max_tokens,
             )
         except Exception:
             return answer
-        return response.text.strip() or answer
+        return strip_protocol_leak(response.text.strip()) or answer
 
     # -- run -----------------------------------------------------------
 
@@ -712,6 +920,14 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             raise ValueError("goal must be a non-empty string")
         started = time.perf_counter()
         run_id = run_id or uuid.uuid4().hex
+        # A run owns its evidence, findings and call log. Reusing a harness
+        # must not let one answer cite another run's evidence.
+        self.evidence = EvidenceRegistry(
+            self.workspace.root,
+            revision=self.index_info.get("revision") or "",
+        )
+        self.findings = FindingStore(self.evidence)
+        self.calls.reset()
         task = self.tasks.create(
             goal,
             task_id=run_id,
@@ -768,6 +984,7 @@ arguments or APIs. Keep the verified content and do not add new claims."""
         self.tasks.transition(task.task_id, EXECUTING)
         outcomes: list[StepOutcome] = []
         evidence_rows: list[dict] = []
+        contradictions: list[str] = []
         context_refs: set[str] = set()
         replans = 0
         blocked = False
@@ -784,6 +1001,7 @@ arguments or APIs. Keep the verified content and do not add new claims."""
                     step, goal, plan.intent, research
                 )
             evidence_rows.append(evidence)
+            contradictions.extend(package.conflicts)
             metrics.add("context_tokens", package.tokens)
             metrics.add("context_items", len(package.items))
             metrics.add("context_dropped", package.dropped)
@@ -841,6 +1059,7 @@ arguments or APIs. Keep the verified content and do not add new claims."""
                     pass
                 raise
             verification = self._verify_step(step, outcome)
+            step_findings = self.findings.add_from_step(step, outcome.findings)
             outcome = StepOutcome(
                 step=outcome.step,
                 answer=outcome.answer,
@@ -850,6 +1069,7 @@ arguments or APIs. Keep the verified content and do not add new claims."""
                 verification=verification,
                 tokens=outcome.tokens,
                 context_tokens=package.tokens,
+                findings=step_findings,
             )
             outcomes.append(outcome)
             self._emit(
@@ -925,11 +1145,18 @@ arguments or APIs. Keep the verified content and do not add new claims."""
         self.tasks.transition(
             task.task_id, VALIDATING, context_refs=sorted(context_refs)
         )
+        requirements = derive_requirements(goal, intent=plan.intent)
         with metrics.timer("synthesis"):
-            answer = self._synthesise(goal, outcomes)
+            answer, truncated = self._synthesise(
+                goal,
+                outcomes,
+                intent=plan.intent,
+                requirements=requirements,
+                contradictions=contradictions,
+            )
         with metrics.timer("validation"):
             verification, report_summary = self._final_report(
-                goal, plan.intent, answer, tests_check
+                goal, plan.intent, answer, tests_check, truncated=truncated
             )
         decision = quality_gate(
             verification,
@@ -943,6 +1170,9 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             "invoked": False,
             "accepted": False,
             "blocked_reason": "",
+            "before_failures": len(verification.failures),
+            "after_failures": len(verification.failures),
+            "improved": False,
         }
         if verification.ok:
             repair["blocked_reason"] = "nothing failed"
@@ -954,16 +1184,20 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             repair["attempted"] = True
             repair["invoked"] = True
             repaired = self._repair_answer(
-                goal, answer, verification.summary()
+                goal, answer, verification, report_summary
             )
-            if repaired and repaired != answer:
+            if _repair_leaked(repaired):
+                repair["blocked_reason"] = "repair prompt leaked into the answer"
+            elif repaired and repaired != answer:
                 candidate, candidate_summary = self._final_report(
-                    goal, plan.intent, repaired, tests_check
+                    goal, plan.intent, repaired, tests_check, truncated=truncated
                 )
+                repair["after_failures"] = len(candidate.failures)
                 if len(candidate.failures) < len(verification.failures):
                     answer, verification = repaired, candidate
                     report_summary = candidate_summary
                     repair["accepted"] = True
+                    repair["improved"] = True
                     if self.tracer is not None:
                         self.tracer.event(
                             "answer_repaired", run_id=run_id, ok=verification.ok
@@ -1011,6 +1245,24 @@ arguments or APIs. Keep the verified content and do not add new claims."""
 
         evidence = _evidence_totals(evidence_rows, self.index_info)
         evidence["registry"] = self.evidence.summary()
+        evidence["findings"] = self.findings.summary()
+        call_summary = self.calls.summary()
+        if call_summary["prompt_tokens"] is not None:
+            metrics.set("prompt_tokens", call_summary["prompt_tokens"])
+        if call_summary["completion_tokens"] is not None:
+            metrics.set("completion_tokens", call_summary["completion_tokens"])
+        metrics.set("tokens_unavailable", call_summary["tokens_unavailable"])
+        metrics.set("model_calls", call_summary["calls"])
+        metrics.set(
+            "protocol_recoveries",
+            sum(
+                1
+                for call in self.calls.records
+                if call.recovery not in ("none", "prose")
+            ),
+        )
+        metrics.set("truncated_calls", call_summary["truncated_calls"])
+        metrics.set("continuations", call_summary["continuations"])
         metrics.set("evidence_injected_tokens", evidence["injected_tokens"])
         metrics.set("evidence_dropped_tokens", evidence["dropped_tokens"])
         metrics.set("retrieval_candidates", evidence["candidates"])
@@ -1081,7 +1333,25 @@ arguments or APIs. Keep the verified content and do not add new claims."""
             metrics=metrics.as_dict(),
             routes=tuple(self.router.describe()),
             evidence=evidence,
+            findings=self.findings.summary(),
+            model_calls=tuple(self.calls.as_dicts()),
+            truncated=truncated,
         )
+
+
+_REPAIR_MARKERS = (
+    "your final answer failed",
+    "the answer failed these checks",
+    "rewrite only the parts",
+    "do not mention these instructions",
+    "valid evidence you may cite",
+)
+
+
+def _repair_leaked(text: str) -> bool:
+    """Whether a repair reply contains the repair instructions themselves."""
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _REPAIR_MARKERS)
 
 
 def _evidence_totals(rows: Sequence[dict], info: dict) -> dict:
@@ -1415,6 +1685,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ],
                     "evaluation": result.evaluation.as_dict(),
                     "evidence": result.evidence or {},
+                    "findings": result.findings or {},
+                    "model_calls": list(result.model_calls),
+                    "truncated": result.truncated,
                     "routes": list(result.routes),
                 },
                 indent=2,

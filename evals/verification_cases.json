@@ -24,7 +24,7 @@
         "valid-excerpt"
       ],
       "goal": "Check this answer against the repository.",
-      "answer": "The citation check begins like this:\n\n```python\n# agent/harness/verify.py:307-310\ndef check_citations(answer: str, source_count: int) -> Check:\n    numbers = [int(value) for value in _CITATION.findall(answer)]\n    if not numbers:\n        return Check(\"citations\", False, \"no [n] citation in the answer\")\n```\n",
+      "answer": "The citation check begins like this:\n\n```python\n# agent/harness/verify.py:350-353\ndef check_citations(answer: str, source_count: int) -> Check:\n    numbers = [int(value) for value in _CITATION.findall(answer)]\n    if not numbers:\n        return Check(\"citations\", False, \"no [n] citation in the answer\")\n```\n",
       "notes": "Single-line exact excerpt with an explicit line number."
     },
     {
